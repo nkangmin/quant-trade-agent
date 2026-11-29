@@ -1,0 +1,111 @@
+"""모드별 엔진 선택과 에이전트 편성. 코드가 후보를 먼저 고르고, 필요한 에이전트만 부른다.
+
+  python scripts/engine.py plan [--mode beast|scalp|long] [--round N]   data/engine_plan.md 를 쓴다
+
+단타: intraday.py(분봉·지수) · 스윙: engine_swing.py · 장기: engine_long.py
+단타·스윙은 후보도 보유 종목도 없으면 에이전트를 부르지 않는다 (토큰 0).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common  # noqa: E402
+import modes  # noqa: E402
+from common import load_json, save_json  # noqa: E402
+from safety import NY  # noqa: E402
+
+ENGINES = {"beast": ("intraday.py", "단타 엔진", "intraday_report.md"),
+           "scalp": ("engine_swing.py", "스윙 엔진", "engine_swing.md"),
+           "long": ("engine_long.py", "장기 엔진", "engine_long.md")}
+STYLE = {
+    "beast": "속도 우선. 토론하지 않는다. 차트·분봉·호가를 보고 02 가 판단하고 06 이 반대 근거를 한 번만 말한 뒤 11 이 바로 정한다.",
+    "scalp": "차트와 종목 흐름 우선. 05 와 06 은 한 번씩만 주고받는다. 며칠 안에 결론이 나지 않을 근거는 쓰지 않는다.",
+    "long": "깊게 본다. 실적·거시·가치·성장·역발상까지 모두 토론하고 천천히 분할한다.",
+}
+STALE = 20 * 60
+
+
+def scan_args(mode: str) -> list[str]:
+    return [ENGINES[mode][0], "scan"]
+
+
+def candidates(mode: str, now: float | None = None) -> list[str]:
+    """엔진이 지금 살 만하다고 낸 종목. 자료가 없거나 오래되면 빈 목록."""
+    now = now or time.time()
+    if mode == "beast":
+        snap = load_json(common.DATA / "intraday_state.json", {}) or {}
+        today = datetime.fromtimestamp(now, NY).date().isoformat()
+        if now - float(snap.get("ts", 0)) > STALE or not snap.get("index_up"):
+            return []
+        return sorted(s for s, r in (snap.get("symbols") or {}).items()
+                      if r.get("in_play") and r.get("above_vwap") and r.get("date") == today and s not in modes.LEVERAGED)
+    path = common.DATA / ENGINES[mode][2]
+    try:
+        if now - path.stat().st_mtime > 24 * 3600:
+            return []
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return re.findall(r"^- ([A-Z][A-Z.]{0,5}):", text, re.M)
+
+
+def agents(mode: str, round_no: int, found: list[str], holdings: list[str]) -> list[list[str]]:
+    """부를 순서. 안쪽 목록은 동시에 부른다. 빈 목록이면 이번 라운드는 에이전트 없이 넘어간다."""
+    watch = [["21"]] if holdings else []
+    decide = [["11"], ["18"], ["19"]]
+    if mode == "beast":
+        return watch + ([["02"], ["06"]] + decide if found else ([["11"], ["18"], ["19"]] if holdings and round_no == 1 else []))
+    if mode == "scalp":
+        if not found and not holdings:
+            return []
+        first = [["02", "04"], ["05"], ["06"]] if round_no <= 1 else [["02"], ["06"]]
+        return watch + first + decide
+    if round_no <= 1:
+        return watch + [["01", "02", "03", "04"], ["05"], ["06"], ["07", "08", "09", "10"], ["12"]] + decide
+    return watch + [["04"], ["06"]] + decide
+
+
+def violations(orders: list[dict], mode: str, now: float | None = None) -> list[str]:
+    """스윙은 엔진이 오늘 신호를 낸 종목만 산다 (검증을 통과한 방식 밖의 매수를 막는다)."""
+    if mode != "scalp":
+        return []
+    ok = set(candidates(mode, now))
+    return [f"{o.get('ticker')}: 스윙 엔진의 오늘 신호에 없는 종목입니다" for o in orders
+            if str(o.get("side", "")).upper() == "BUY" and str(o.get("ticker")) not in ok]
+
+
+def plan(mode: str, round_no: int, now: float | None = None) -> dict:
+    holdings = [t for t, p in (common.load_state().get("positions") or {}).items() if modes.position_mode(p) == mode]
+    found = candidates(mode, now)
+    steps = agents(mode, round_no, found, holdings)
+    script, name, report = ENGINES[mode]
+    lines = [f"# 이번 라운드 편성 · {modes.MODES[mode]['ko']} · {name}", f"성향: {STYLE[mode]}", f"엔진 보고서: data/{report}",
+             f"후보: {', '.join(found) or '없음'}", f"보유: {', '.join(holdings) or '없음'}",
+             "부를 에이전트(순서대로, 괄호 안은 동시에): " + (" → ".join(f"({', '.join(s)})" for s in steps) or "없음"),
+             "여기 없는 에이전트는 부르지 않는다."]
+    (common.DATA / "engine_plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = {"mode": mode, "round": round_no, "candidates": found, "holdings": holdings, "steps": steps}
+    save_json(common.DATA / "engine_state.json", out)
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["plan"])
+    ap.add_argument("--mode", default=None)
+    ap.add_argument("--round", type=int, default=1)
+    a = ap.parse_args(argv)
+    mode = modes.normalize(a.mode) if a.mode else modes.get_mode()
+    plan(mode, a.round)
+    print((common.DATA / "engine_plan.md").read_text(encoding="utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,21 @@
+# 비밀: 절대 저장소에 넣지 않는다
+.env
+.env.*
+!.env.example
+data/
+*.pem
+*.key
+**/*token_cache*
+**/admins.json
+
+# 기계마다 다른 것·산출물
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+*.log
+*.xlsx
+.claude_backup_*/
+.claude/settings.local.json
+.codex/
+references/

@@ -1,0 +1,60 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(data/**)",
+      "Read(scripts/**)",
+      "Read(tests/**)",
+      "Bash(python scripts/fetch_market_data.py*)",
+      "Bash(python scripts/risk_calculator.py*)",
+      "Bash(python scripts/execute_order.py*)",
+      "Bash(python scripts/send_telegram.py*)",
+      "Bash(python -m pytest*)",
+      "Bash(pytest*)",
+      "Write(data/*.json)",
+      "Write(data/today_market.md)",
+      "Read(data/ta_report.md)",
+      "Read(data/news_digest.md)",
+      "Read(data/mode_brief.md)",
+      "Bash(python scripts/preflight.py*)",
+      "Bash(python scripts/market_feed.py*)",
+      "Bash(python scripts/news_feed.py*)",
+      "Bash(python scripts/screener.py*)",
+      "Bash(python scripts/log_step.py*)",
+      "Bash(python scripts/wait_for_trigger.py*)",
+      "Bash(python scripts/positions_review.py*)",
+      "Bash(python scripts/modes.py*)",
+      "Bash(python scripts/services.py*)",
+      "Bash(python scripts/ta_engine.py*)",
+      "Bash(python -c \"open('data/stop.flag'*)",
+      "Write(data/*.md)",
+      "Bash(python scripts/arm_live.py --disarm*)"
+    ],
+    "deny": [
+      "Read(.env)",
+      "Read(data/.token_cache.json)",
+      "Bash(cat .env*)",
+      "Bash(rm -rf*)",
+      "Bash(curl*)",
+      "Bash(wget*)",
+      "Read(data/admins.json)",
+      "Read(data/pids/**)",
+      "Bash(cat data/admins.json*)",
+      "Edit(.env)",
+      "Edit(data/admins.json)",
+      "Edit(data/live_armed.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.venv/bin/python\" \"$CLAUDE_PROJECT_DIR/scripts/guard_hook.py\" || exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+ "daily": {
+  "at": "2026-11-28T11:10:02",
+  "listed": 5600,
+  "files": 5600,
+  "failed": [],
+  "source": "Yahoo (조정주가)",
+  "period": "10y"
+ },
+ "intraday": {
+  "at": "2026-11-28T11:20:15",
+  "symbols": 500,
+  "files": 500,
+  "interval": "5m",
+  "period": "60d"
+ }
+}

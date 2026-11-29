@@ -1,0 +1,7 @@
+yfinance
+pandas
+ta
+requests
+python-dotenv
+pytest
+tzdata
