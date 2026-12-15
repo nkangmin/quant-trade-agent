@@ -86,3 +86,32 @@ def test_single_symbol_download_is_not_dropped(monkeypatch):
     raw = pd.DataFrame([[1.0, 2.0, 0.5, 1.5, 10.0]] * 5, index=idx, columns=cols)
     monkeypatch.setitem(sys.modules, "yfinance", type("Y", (), {"download": staticmethod(lambda *a, **k: raw)}))
     assert len(market_feed.download(["QQQ"], "1d", "5d")["QQQ"]) == 5
+
+
+def test_spy_recorded_with_qqq_and_old_rows_stay_compatible(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "DATA", tmp_path)
+    scorecard.record("2026-11-30", 600, state(1000), state(1000))                      # 구 행: spy 없음
+    scorecard.record("2026-12-01", 606, state(1005), state(990), spy=500.123456)
+    rows = scorecard.rows()
+    assert "spy" not in rows[0] and rows[1]["spy"] == 500.1235
+    s = scorecard.summary()
+    assert "spy" not in s and s["days"] == 1                                            # 구 행이 섞이면 지어내지 않는다
+    scorecard.record("2026-11-30", 600, state(1000), state(1000), spy=495)
+    assert scorecard.summary()["spy"]["total"] == round(500.1235 / 495 - 1, 6)
+    frame = pd.DataFrame({"close": [510.0]}, index=pd.to_datetime(["2026-11-30"]))
+    asked = []
+    assert scorecard.spy_close("2026-11-30", lambda syms, *a: asked.append(syms) or {"SPY": frame}) == 510.0 and asked == [["SPY"]]
+    assert scorecard.spy_close("2026-12-01", lambda *a: {"SPY": frame}) is None
+
+
+def test_record_today_keeps_qqq_row_when_spy_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "DATA", tmp_path)
+    monkeypatch.setattr(common, "is_paper", lambda: True)
+    frame = pd.DataFrame({"close": [600.0]}, index=pd.to_datetime(["2026-11-30"]))
+
+    def dl(syms, *a):
+        if syms == ["SPY"]:
+            raise RuntimeError("down")
+        return {"QQQ": frame}
+    row = scorecard.record_today(NOW, dl)
+    assert row["qqq"] == 600.0 and "spy" not in row

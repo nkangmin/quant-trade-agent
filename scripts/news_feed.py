@@ -27,7 +27,7 @@ from common import DATA  # noqa: E402
 
 DIGEST = DATA / "news_digest.md"
 RAW = DATA / "news_raw.json"
-UA = "Mozilla/5.0 (nasdaq-toss-swarm research; contact: local)"
+UA = "Mozilla/5.0 (quant-desk research; contact: local)"
 MAX_TITLE = 140
 MAX_DIGEST = 2500
 

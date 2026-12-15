@@ -40,3 +40,16 @@ def test_refuses_when_source_unreadable_or_drive_missing(tmp_path):
     make(tmp_path / "mac", "CLAUDE.md")
     with pytest.raises(RuntimeError):
         ds.sync(tmp_path / "mac", tmp_path / "nodrive" / "proj")
+
+
+def test_secrets_never_mirrored(tmp_path):
+    src, dst = tmp_path / "mac", tmp_path / "drive" / "proj"
+    dst.parent.mkdir()
+    secret = ["data/admins.json", "data/dashboard_hosts.txt", "data/pids/a.pid", "data/.token_cache.json",
+              "data/live_armed.json", ".env", ".env.local"]
+    for r in ("CLAUDE.md", "data/ok.json", *secret):
+        make(src, r)
+    ds.sync(src, dst)
+    assert (dst / "data/ok.json").exists()
+    for r in secret:
+        assert not (dst / r).exists(), r

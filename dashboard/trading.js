@@ -279,7 +279,10 @@
 
   /* ---------- 호가창 · 체결 ---------- */
   function renderBook() {
-    const root = clear($("book")), b = S.book;
+    const bookEl = $("book");
+    const keep = {};   // 갱신 때 스크롤 위치 유지
+    bookEl.querySelectorAll("[data-sc]").forEach((n) => { keep[n.dataset.sc] = { top: n.scrollTop, end: n.scrollHeight - n.scrollTop - n.clientHeight < 4 }; });
+    const root = clear(bookEl), b = S.book;
     const h = el("h3"); h.appendChild(el("span", null, "호가")); h.appendChild(el("span", "num", b && b.spread != null ? `스프레드 ${fx(b.spread)}` : "")); root.appendChild(h);
     if (!b || (!b.asks.length && !b.bids.length)) {
       root.appendChild(el("p", "none", (b && b.note) || "호가를 받는 중입니다.")); return;
@@ -291,16 +294,17 @@
       r.appendChild(el("span", "p num", fx(x.price))); r.appendChild(el("span", "v num", fx(x.volume, 0)));
       return r;
     };
-    const asks = el("div", "asks"); b.asks.slice(0, 10).reverse().forEach((x) => asks.appendChild(row(x, "ask")));
+    const asks = el("div", "asks"); asks.tabIndex = 0; asks.dataset.sc = "asks"; asks.setAttribute("role", "region"); asks.setAttribute("aria-label", "매도 호가 잔량 (스크롤 가능)"); b.asks.slice(0, 10).reverse().forEach((x) => asks.appendChild(row(x, "ask")));
+    if (b.estimated && b.note) root.appendChild(el("p", "none", `${b.note}${b.ts ? " · 기준 " + String(b.ts).slice(0, 19).replace("T", " ") + " KST" : ""}`));
     root.appendChild(asks);
     const mid = el("div", "mid num"); mid.appendChild(el("span", null, "현재가"));
     const q = b.quote || (S.data && S.data.quote);
     mid.appendChild(el("span", null, q ? fx(q.last) : "-")); root.appendChild(mid);
-    const bids = el("div", "bids"); b.bids.slice(0, 10).forEach((x) => bids.appendChild(row(x, "bid"))); root.appendChild(bids);
+    const bids = el("div", "bids"); bids.tabIndex = 0; bids.dataset.sc = "bids"; bids.setAttribute("role", "region"); bids.setAttribute("aria-label", "매수 호가 잔량 (스크롤 가능)"); b.bids.slice(0, 10).forEach((x) => bids.appendChild(row(x, "bid"))); root.appendChild(bids);
     const sa = b.asks.reduce((s, x) => s + x.volume, 0), sb = b.bids.reduce((s, x) => s + x.volume, 0);
     if (sa + sb > 0) root.appendChild(el("p", "imb num", `매수 잔량 ${(sb / (sa + sb) * 100).toFixed(0)}% · 매도 잔량 ${(sa / (sa + sb) * 100).toFixed(0)}%`));
     const th = el("h3", "tape-h"); th.appendChild(el("span", null, "체결")); th.appendChild(el("span", null, "한국시간")); root.appendChild(th);
-    const tape = el("div", "tape");
+    const tape = el("div", "tape"); tape.tabIndex = 0; tape.dataset.sc = "tape"; tape.setAttribute("role", "region"); tape.setAttribute("aria-label", "체결 내역 (스크롤 가능)");
     (b.trades || []).forEach((t, i, all) => {
       const older = all[i + 1], r = el("div", "tr num");
       r.appendChild(el("span", null, String(t.ts).slice(11, 19)));
@@ -310,6 +314,8 @@
     });
     if (!tape.firstChild) tape.appendChild(el("p", "none", "체결 내역이 없습니다."));
     root.appendChild(tape);
+    const restore = (n, atEndDefault) => { const k = keep[n.dataset.sc]; n.scrollTop = k ? (k.end && atEndDefault ? n.scrollHeight : k.top) : (atEndDefault ? n.scrollHeight : 0); };
+    restore(asks, true); restore(bids, false); restore(tape, false);
   }
   async function loadBook() {
     if (!S.sel || S.bookBusy) return;
@@ -367,7 +373,7 @@
   /* ---------- 하단 패널 전환 ---------- */
   function setPane(p) {
     S.pane = p;
-    [["ta", "paneTa"], ["news", "paneNews"], ["orders", "paneOrders"], ["journal", "paneJournal"], ["perf", "panePerf"], ["sys", "paneSys"]].forEach(([k, id]) => $(id).setAttribute("aria-selected", String(k === p)));
+    [["ta", "paneTa"], ["news", "paneNews"], ["orders", "paneOrders"], ["journal", "paneJournal"], ["perf", "panePerf"], ["fut", "paneFut"], ["sys", "paneSys"]].forEach(([k, id]) => $(id).setAttribute("aria-selected", String(k === p)));
     clear($("paneBody"));
     if (p === "ta") renderTa(); else if (S.onPane) { S.newsAt = Date.now(); S.onPane(p); }
   }
@@ -416,7 +422,7 @@
       if (!/^[A-Z][A-Z0-9.\-]{0,5}$/.test(sym)) return;
       S.manual = true; e.target.value = ""; e.target.blur(); select(sym);
     });
-    [["paneTa", "ta"], ["paneNews", "news"], ["paneOrders", "orders"], ["paneJournal", "journal"], ["panePerf", "perf"], ["paneSys", "sys"]].forEach(([id, p]) => $(id).addEventListener("click", () => setPane(p)));
+    [["paneTa", "ta"], ["paneNews", "news"], ["paneOrders", "orders"], ["paneJournal", "journal"], ["panePerf", "perf"], ["paneFut", "fut"], ["paneSys", "sys"]].forEach(([id, p]) => $(id).addEventListener("click", () => setPane(p)));
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { setDrawing(false); $("chartCard").classList.remove("full"); $("fullBtn").textContent = "크게"; }
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -430,7 +436,7 @@
     loadBook();
     if (Date.now() - S.focusAt > 60000) sendFocus();
     if (Date.now() - S.lastChartAt > 2500) loadChart();
-    if (["news", "journal", "perf", "sys"].includes(S.pane) && S.onPane && Date.now() - S.newsAt > 10000) { S.newsAt = Date.now(); S.onPane(S.pane); }
+    if (["news", "journal", "perf", "fut", "sys"].includes(S.pane) && S.onPane && Date.now() - S.newsAt > 10000) { S.newsAt = Date.now(); S.onPane(S.pane); }
   }
 
   function follow(sym) {                    // 과거 재생: 그 종목의 5분 차트로 한 번 맞춘다 (이후엔 자유롭게 바꿀 수 있다)

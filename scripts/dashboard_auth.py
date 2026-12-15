@@ -1,7 +1,7 @@
 """대시보드 관리자 계정(최대 2명) · 세션 · 로그인 시도 제한.
 
 계정 관리 (터미널에서 한 번만):
-  python scripts/dashboard_auth.py add 아이디        비밀번호는 숨김 입력(12자 이상)
+  python scripts/dashboard_auth.py add 아이디        비밀번호는 숨김 입력(8자 이상)
   python scripts/dashboard_auth.py list | passwd 아이디 | remove 아이디
 
 저장: data/admins.json (scrypt 해시+솔트만 저장, 파일 권한 600). 비밀번호 원문은 어디에도 남지 않는다.
@@ -25,7 +25,7 @@ from common import DATA, load_json  # noqa: E402
 
 ADMINS_FILE = DATA / "admins.json"
 MAX_ADMINS = 2
-MIN_PW = 12
+MIN_PW = 8
 USER_RE = re.compile(r"^[a-z0-9_.-]{3,24}$")
 SCRYPT = dict(n=2 ** 14, r=8, p=1, dklen=32)
 SESSION_IDLE, SESSION_ABS = 12 * 3600, 24 * 3600
@@ -179,7 +179,7 @@ def main(argv=None) -> int:
         if a.cmd == "remove":
             print("삭제했습니다." if remove_admin(a.user) else "없는 아이디입니다.")
             return 0
-        pw = getpass.getpass("비밀번호(12자 이상, 화면에 안 보임): ")
+        pw = getpass.getpass("비밀번호(8자 이상, 화면에 안 보임): ")
         if pw != getpass.getpass("한 번 더: "):
             print("두 번 입력이 다릅니다.")
             return 2

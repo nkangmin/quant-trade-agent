@@ -67,3 +67,6 @@
 - **Claude 남은 토큰 3% 미만**: 토론·매매 중단. 단타는 손해가 아닐 때만 정리, 손실 중이면 손절선을 지키며 보유. 스윙·장기는 코드 분석만. 텔레그램 안내·매매일지 발송 후 그날 종료.
 - **안티그래비티 남은 토큰 5% 미만**: Claude 가 번역을 인수하고 텔레그램으로 알림. 갱신되면 복귀.
 - **코덱스 한도 오류**: 그날은 Claude 22~25 가 서류작업을 대신(3시간에 한 번, Claude 사용률 85% 미만).
+
+## V3: ANIP 인지 버스
+01~10 은 산문 대신 ANIP Belief JSON(`scripts/anip.py`)만 낸다. `belief_fusion.py` 가 교정 가중 로그오즈 풀링과 Claude–Gemini JSD 축소(`exp(-λ·JSD)`)로 합치고, 반대 모델 가족이 반증(StressPenalty)한다. 라우팅은 `llm_router.py`(Gemini Pro/Flash, Claude Opus/Sonnet/Haiku, 한쪽 장애 시 폴백). LLM 은 크기를 줄이는 방향만 가능하며 18 의 VETO 는 불변이다. 버스 `data/anip_bus/latest.json`, 텔레메트리 `data/telemetry.json`. Gemini 활성화 키: GEMINI_API_KEY.

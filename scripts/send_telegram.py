@@ -166,7 +166,7 @@ def send_document(path: Path, caption: str = "", token: str | None = None, chat_
     with open(path, "rb") as f:
         r = sess.post(f"https://api.telegram.org/bot{token}/sendDocument",
                       data={"chat_id": chat_id, "caption": caption[:1000]},
-                      files={"document": (path.name, f, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+                      files={"document": (path.name, f, __import__("mimetypes").guess_type(path.name)[0] or "application/octet-stream")},
                       timeout=30)
     if r.status_code != 200:          # 요청 URL 에 토큰이 있으므로 응답 본문만 남긴다
         raise RuntimeError(f"텔레그램 파일 전송 실패 {r.status_code}: {r.text[:120]}")

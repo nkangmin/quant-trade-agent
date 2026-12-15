@@ -16,6 +16,7 @@ TLT/GLD/SGOV 및 현금 비중으로 하방 방어안을 제안한다.
 ```
 
 ## 개별 규칙
+- **ANIP 소비**: `data/anip_bus/latest.json` 의 종목별 `fused`(융합 믿음)·`stress_multiplier`·`kelly` 를 읽어 근거로 쓴다. 크기를 줄이는 방향으로만 반영하고 18 의 VETO 는 번복하지 않는다.
 - BEAR_CRASH에서는 비주식 80%를 SGOV와 GLD로 배분하는 안을 낸다.
 
 ## 공통 규칙 (토큰 방어)

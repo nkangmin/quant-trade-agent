@@ -1,4 +1,4 @@
-# nasdaq-toss-swarm — 마스터 지침
+# 퀀트 투자 에이전트 — 마스터 지침
 
 미국 주식(USD) 20-에이전트 트레이딩 스웜. **기본값은 모의투자(PAPER_TRADING=True)**. 자세한 설명은 `docs/` 에 있고, 필요할 때만 읽는다.
 
@@ -32,3 +32,8 @@
 - 실전 전용: `LIVE_MAX_CAPITAL_USD` 없으면 차단, 주문당·일일 주문 수·일일 손실(-3%) 한도, 정규장과 토스 시장 달력이 모두 열려야 주문, 장부는 `data/portfolio_state_live.json` 로 분리 (`scripts/safety.py`).
 - `.env` 와 토큰 캐시는 읽거나 출력하지 않는다.
 - 수익은 보장되지 않는다. 실전 전환 전 최소 수 주간 모의투자로 검증한다.
+
+## V3 (AI 네이티브)
+에이전트 내부 출력은 ANIP Belief JSON 만(`scripts/anip.py`). 융합 `belief_fusion.py`, 라우터 `llm_router.py`, 퀀트 `scripts/quant_core/`, 알파 팩토리 `alpha_factory.py`, 기관 리포트 `institutional_report.py`. LLM 은 리스크 커널을 번복할 수 없고 주문 수량을 계산하지 않는다. 설계: `docs/SYSTEM_ARCHITECTURE_V3.md`.
+- V3.1: 라운드는 `scripts/cognitive_round.py`(ANIP 융합→`data/anip_brief.json`), 마감은 `calibrate_outcomes.py`·`institutional_report.py deliver`. ANIP 은 크기를 줄이거나 VETO 만 한다. 실데이터 결과 `docs/quant_research/verdict.json`(REJECTED).
+- V3.2: 라운드는 pre→/round→fuse 3단계. 점검·리허설 `python scripts/doctor_v3.py check|rehearsal`. 알파랩 V2 결과 `data/research/alpha_lab_v2_result.json`(5개 가설 모두 기각).

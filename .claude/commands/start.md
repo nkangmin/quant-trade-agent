@@ -1,5 +1,5 @@
 ---
-description: 오늘의 투자를 시작한다 (하루 준비 → 에이전트 토론 → 검증 → 집행 → 텔레그램 보고)
+description: 오늘의 투자를 시작한다 (하루 준비 → ANIP 인지 융합 → 검증 → 집행 → 텔레그램 보고)
 argument-hint: "[1=야수 | 2=스윙 | 3=장기]  (비우면 현재 모드)"
 model: opus
 ---
@@ -24,11 +24,11 @@ model: opus
 0. 라운드마다 먼저 `python scripts/winddown.py` 를 실행한다. 종료코드 10이면 Claude 토큰이 3% 미만이라 이미 마무리(안내·매매일지 발송)한 것이므로, 에이전트를 더 부르지 않고 결과 한 줄만 알리고 끝낸다.
 각 단계 전에 `python scripts/log_step.py stage --text "<지금 하는 일>"` 로 현재 단계를 알린다(대시보드에 표시됨). 에이전트의 JSON 결과는 받는 즉시 `python scripts/log_step.py step --agent NN` 에 stdin 으로 저장한다(heredoc 사용).
 1. (라운드 2 이후) `python scripts/news_feed.py`, (야수·스캘핑이면) `python scripts/screener.py`, `python scripts/market_feed.py --once --no-book` 로 데이터를 새로 받는다.
-2. 01·02·03·04 를 **동시에** 호출한다 (02는 `ta_report.md`, 04는 `news_digest.md` 를 주로 쓴다).
-3. 05(강세) ↔ 06(약세) 토론: 05 → 06 → 05 반박 → 06 재반박 (beast/scalp 2왕복, long 1왕복). 각자 `log_step.py say` 로 상대에게 한 마디씩 한다.
-4. 07·08·09·10 을 동시에 호출해 투표를 받는다.
-5. 12(헤지) 호출 → 11(할당자) 호출. 11에게는 `python scripts/positions_review.py` 출력(보유 종목 점검표)을 함께 준다. 11은 `data/proposal.json` 을 쓴다(모든 BUY 에 stop_loss 와 target 필수, SELL 은 청산 신호가 있는 종목만).
-6. 18(리스크 가디언)이 `python scripts/risk_calculator.py validate data/proposal.json` 을 실행해 판정한다. VETO 면 11이 위반 사항만 고쳐 1회 재제출, 그래도 VETO 면 이번 라운드는 주문 없이 종료한다(번복 불가).
+2. 라운드 데이터를 받은 뒤 `python scripts/cognitive_round.py` 를 실행한다(V3: quant_core 사전확률 + Claude ANIP + Gemini ANIP → 반대 가족 반증 → 융합 → `data/anip_bus/latest.json`, 요약 `data/anip_brief.json`). 에이전트 간 통신은 산문이 아니라 ANIP JSON(Belief Tensor) 이다.
+3. 01·02·03·04 를 **동시에** 호출한다(02는 `ta_report.md`, 04는 `news_digest.md`). 결과는 ANIP JSON(`{"anip": {...}}`)으로 `log_step.py step` 에 저장한다.
+4. 05(강세) ↔ 06(약세)는 서로의 `falsification_trigger` 를 공격하는 JSON 반증으로 대신한다(산문 토론 없음). 07·08·09·10 은 동시에 ANIP JSON 투표를 낸다. JSD>0.35 면 코드가 알아서 추가 질의 1회만 한다.
+5. 12(헤지) 호출 → 11(할당자) 호출. 11에게는 `python scripts/positions_review.py` 출력과 `data/anip_brief.json` 을 함께 준다. 11은 brief 의 `kelly`·`size_multiplier`·`stress_multiplier` 를 크기를 **줄이는** 방향으로만 쓰고 `data/proposal.json` 을 쓴다(모든 BUY 에 stop_loss 와 target 필수, SELL 은 청산 신호가 있는 종목만).
+6. 18(리스크 가디언)이 `python scripts/risk_calculator.py validate data/proposal.json` 을 실행해 판정한다(신선한 ANIP 항목이 있으면 kelly<=0·stress 0·유효 상한 초과도 VETO). VETO 면 11이 위반 사항만 고쳐 1회 재제출, 그래도 VETO 면 이번 라운드는 주문 없이 종료한다(**번복 불가**).
 7. APPROVED 일 때만 19 집행:
    - 모의투자(PAPER_TRADING=True): `python scripts/execute_order.py data/proposal.json`
    - 실전(PAPER_TRADING=False): 자동 집행이 켜져 있으면(preflight 요약이 "자동 집행: 켜짐") `python scripts/execute_order.py data/proposal.json --live --auto`. 꺼져 있으면 주문하지 않고 사용자에게 안내만 한다: 터미널에서 `python scripts/execute_order.py data/proposal.json --live` 후 LIVE 입력.

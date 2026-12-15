@@ -81,9 +81,16 @@ def daily_record(now=None, run=None) -> str | None:
         return None
     _record_tried = now.timestamp()
     import subprocess
+    injected = run is not None                                  # 테스트 주입 실행기면 실제 data/ 를 건드리지 않는다
     run = run or subprocess.run
     for name, args in (("scorecard.py", ["record"]), ("integrity.py", [])):
         run([sys.executable, str(Path(__file__).resolve().parent / name), *args], timeout=180)
+    try:
+        if not injected:
+            import calibrate_outcomes
+            calibrate_outcomes.run()
+    except Exception:       # noqa: BLE001  교정 실패는 일일 기록을 막지 않는다
+        pass
     return "성적표 기록"
 
 

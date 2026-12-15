@@ -5,7 +5,7 @@ const TEAM = {
   chief: { label: "최고 조율자" }, analysis: { label: "분석팀" }, debate: { label: "토론과 투표" }, decide: { label: "결정과 집행" }, dev: { label: "개발팀" },
 };
 const $ = (id) => document.getElementById(id);
-const state = { snap: null, etag: null, view: "paper", channel: "trade", replay: null, lastOk: 0, seen: new Set(), failed: false, user: null, news: null, started: false, newsTab: "sym", jobWatch: false, journalDate: null, perfSig: null, perfChart: null };
+const state = { snap: null, etag: null, view: "paper", page: "trade", channel: "trade", replay: null, lastOk: 0, seen: new Set(), failed: false, user: null, news: null, started: false, newsTab: "sym", jobWatch: false, journalDate: null, perfSig: null, perfChart: null };
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -64,10 +64,9 @@ $("loginForm").addEventListener("submit", async (e) => {
   else if (r.status === 0) $("loginErr").textContent = "서버에 연결할 수 없습니다.";
   else $("loginErr").textContent = "아이디 또는 비밀번호가 맞지 않습니다.";
 });
-$("logoutBtn").addEventListener("click", async () => { await api.post("/api/logout", {}); state.snap = null; state.etag = null; showLogin(); });
 
 function startApp(user) {
-  state.user = user; $("whoAmI").textContent = user;   // 직책 표시 (아이디는 보여주지 않는다)
+  state.user = user;
   $("login").hidden = true; $("app").hidden = false;
   if (state.started) return;
   state.started = true;
@@ -235,8 +234,10 @@ function renderFeed() {
   clear(feed);
   if (!all.length) {
     const e = el("li", "empty");
+    const rn = snap.cycle.run;
     e.appendChild(el("b", null, state.channel === "trade" ? "아직 토론 기록이 없습니다" : "아직 개발 회의 기록이 없습니다"));
-    e.appendChild(el("span", null, state.channel === "trade" ? "Claude Code에서 /start 를 보내면 여기에 대화가 쌓입니다." : "Claude Code에서 개발 점검을 실행하면 13~17번의 회의가 보입니다."));
+    if (state.channel === "trade" && rn) e.appendChild(el("span", null, `실행 ${rn.run_id}: ${RUN_KO[rn.status] || rn.status} · ${rn.stage || "-"} · 이 실행에서 기록된 발언이 아직 없습니다.` + (rn.last_error ? ` 마지막 오류: ${rn.last_error.text}` : "")));
+    else e.appendChild(el("span", null, state.channel === "trade" ? "Claude Code에서 /start 를 보내면 여기에 대화가 쌓입니다." : "Claude Code에서 개발 점검을 실행하면 13~17번의 회의가 보입니다."));
     feed.appendChild(e);
   }
   const firstLoad = state.seen.size === 0;
@@ -375,16 +376,37 @@ function renderWork() {
     ol.appendChild(li);
   });
 }
+const AG_LABEL = { QUEUED: ["○", "대기"], RUNNING: ["●", "작업 중"], COMPLETED: ["✓", "완료"], FAILED: ["✕", "실패"], SKIPPED: ["–", "생략"], VETOED: ["⛔", "거부"], UNKNOWN: ["?", "확인 불가"] };
+const RUN_KO = { queued: "대기열", running: "진행 중", waiting: "대기 중", completed: "완료", failed: "실패", cancelled: "중단", stale: "멈춤(오래됨)" };
+const RUN_TYPE_KO = { replay: "과거 장 재생", paper: "실시간 모의투자", backtest: "백테스트", shadow: "섀도 운용" };
 function renderSteps() {
-  const s = state.snap, c = s.cycle, ol = clear($("steps"));
-  $("stageNow").textContent = (s.status && s.status.stage) ? s.status.stage : (c.running ? "사이클 진행 중" : c.complete && c.is_today ? "오늘 사이클 완료" : "대기 중");
+  const s = state.snap, c = s.cycle, ol = clear($("steps")), run = c.run;
+  $("stageNow").textContent = run
+    ? `${RUN_TYPE_KO[run.run_type] || run.run_type} · ${RUN_KO[run.status] || run.status} · ${run.stage || "-"}`
+    : (s.status && s.status.stage) ? s.status.stage : (c.running ? "사이클 진행 중" : c.complete && c.is_today ? "오늘 사이클 완료" : "대기 중");
   const vetoes = new Set(s.messages.filter((m) => m.kind === "veto").map((m) => m.agent));
+  const ag = {}; if (run) run.agents.forEach((a) => { ag[a.id] = a; });
   s.pipeline.forEach((id) => {
     const a = agentOf(id); if (!a) return;
-    const cls = c.done.includes(id) ? (vetoes.has(id) ? "done veto" : "done") : (c.running && c.next_agent === id ? "now" : "");
+    let cls, lab = null;
+    if (run) {
+      const st = ag[id] && ag[id].state;
+      cls = st ? "st-" + st.toLowerCase() + (st === "RUNNING" ? " now" : "") : "st-none";
+      lab = st ? AG_LABEL[st] : ["", "이번 실행 미투입"];
+    } else cls = c.done.includes(id) ? (vetoes.has(id) ? "done veto" : "done") : (c.running && c.next_agent === id ? "now" : "");
     const li = el("li", cls); li.appendChild(el("span", "dot")); li.appendChild(el("span", null, disp(a)));
+    if (lab) { li.appendChild(el("span", "st-text", `${lab[0]} ${lab[1]}`.trim())); li.setAttribute("aria-label", `${disp(a)} ${lab[1]}`); }
     li.addEventListener("click", () => openAgent(id)); ol.appendChild(li);
   });
+  const sum = $("stepsSummary");
+  if (sum) {
+    if (!run) sum.textContent = "이번 실행에 투입된 에이전트: 확인 불가 (실행 기록 없음)";
+    else {
+      const n = run.agents.length, act = (run.active || []).map((i) => { const a = agentOf(i); return a ? disp(a) : i; });
+      sum.textContent = `실행 ${run.run_id} · 이번 실행 투입 ${n}명 / 조직도 등록 ${s.pipeline.length}명 · ` +
+        (act.length ? `작업 중: ${act.join(", ")}` : `현재 실행 중인 에이전트 없음 (${RUN_KO[run.status] || run.status}${run.recovery ? ": " + run.recovery : ""})`);
+    }
+  }
 }
 function renderHoldings() {
   const box = clear($("holdings")), p = state.snap.portfolio;
@@ -493,6 +515,19 @@ async function renderPane(p) {
       state.perfChart.addAreaSeries({ lineColor: "#0a84ff", topColor: "rgba(10,132,255,.3)", bottomColor: "rgba(10,132,255,0)" }).setData(d.curve);
       state.perfChart.timeScale().fitContent();
     }
+  } else if (p === "fut") {
+    const d = await api.get(`/api/futures?view=${state.view}`);
+    if (Trading.pane() !== "fut" || !d) return;
+    clear(body);
+    body.appendChild(el("div", "news-day", "선물 모의 장부"));
+    body.appendChild(el("p", "news-line", d.note));
+    const mp = d.margin_used_pct === null ? "-" : `${(d.margin_used_pct * 100).toFixed(1)}%`;
+    body.appendChild(table(["항목", "값"], [["자산(미실현 포함)", `$${d.equity.toLocaleString()}`], ["미실현 손익", `$${d.unrealized}`],
+      ["보유 종목", String(d.positions)], ["증거금 사용률", `${mp} (60% 초과 신규 금지 · 80% 초과 전량 정리)`],
+      ["손절 시 예상 손실(갭 1.5배)", `$${d.open_stop_loss_usd}`], ["전량 정리 필요", d.flatten_needed ? "예" : "아니오"]]));
+    if (!d.rows.length) body.appendChild(el("p", "empty-hint", "보유 중인 선물이 없습니다."));
+    else body.appendChild(table(["종목", "방향", "계약", "진입", "현재", "손절", "목표", "만기", "손익($)"],
+      d.rows.map((r) => [r.symbol, r.side === "BUY" ? "매수" : "매도", String(r.qty), String(r.entry), String(r.last), String(r.stop), String(r.target), r.expiry, String(r.pnl)])));
   } else if (p === "sys") {
     const d = await api.get("/api/system");
     if (Trading.pane() !== "sys" || !d) return;
@@ -627,7 +662,9 @@ function renderMode() {
   $("startBtn").textContent = `▶ 투자 시작 /start ${{ beast: 1, scalp: 2, long: 3 }[s.mode]}`;
   const box = clear($("modeCard"));
   $("endReplay").hidden = !s.replay; $("replayTag").hidden = !s.replay;
-  $("replayTag").textContent = s.replay ? (s.sim_time ? `과거 장 재생: 한국 ${s.sim_time}` : `과거 시점 재현 중: 한국 ${s.replay} 까지의 데이터`) : "";
+  { const rn = state.snap.cycle && state.snap.cycle.run, live = rn && (rn.status === "running" || rn.status === "waiting" || rn.status === "queued");
+    const base = s.sim_time ? `과거 장 재생: 한국 ${s.sim_time}` : `과거 시점 재현 중: 한국 ${s.replay} 까지의 데이터`;
+    $("replayTag").textContent = !s.replay ? "" : live ? `${base} · 진행 중 (${rn.run_id})` : rn ? `${base} · ${RUN_KO[rn.status] || rn.status} — 지금 진행 중인 재생은 없습니다` : `${base} · 실행 기록 없음(진행 여부 확인 불가)`; }
   box.appendChild(el("p", "mode-name mode-" + s.mode, s.mode_ko));
   box.appendChild(el("p", "mode-text", s.common));
   const add = (k, v) => { const r = el("div", "kv"); r.appendChild(el("span", null, k)); r.appendChild(el("span", "num", v)); box.appendChild(r); };
@@ -708,6 +745,183 @@ $("tabDev").addEventListener("click", () => setChannel("dev"));
 $("replayBtn").addEventListener("click", () => (state.replay ? stopReplay() : startReplay()));
 $("agentDlg").addEventListener("click", (e) => { if (e.target === $("agentDlg")) $("agentDlg").close(); });
 
+/* ---------- 연구 현황 화면 ---------- */
+const VERDICT_KO = { READY_FOR_PAPER_RESEARCH: "모의 연구 준비됨", HOLD: "보류 (증거 부족)", REJECTED: "폐기" };
+const STATUS_KO = { PASS: "통과", HOLD: "보류", REJECTED: "폐기", INSUFFICIENT_EVIDENCE: "증거 부족", UNVERIFIED: "미검증" };
+const STATUS_CLS = { PASS: "ok", HOLD: "warn", REJECTED: "bad", INSUFFICIENT_EVIDENCE: "warn", UNVERIFIED: "dim" };
+function badge(st) { return el("span", "badge " + (STATUS_CLS[st] || "dim"), STATUS_KO[st] || st); }
+function rsCard(title, sub) {
+  const c = el("section", "card rs-card"); c.appendChild(el("h2", null, title));
+  if (sub) c.appendChild(el("p", "rs-sub", sub));
+  return c;
+}
+async function renderResearch() {
+  const d = await api.get("/api/research");
+  if (!d || state.page !== "research") return;
+  const v = clear($("rsVerdict"));
+  v.className = "rs-verdict " + (d.verdict === "REJECTED" ? "bad" : d.verdict === "HOLD" ? "warn" : "ok");
+  v.appendChild(el("p", "eyebrow", "연구 판정"));
+  v.appendChild(el("b", null, VERDICT_KO[d.verdict] || d.verdict));
+  v.appendChild(el("p", "rs-sub", d.reason || ""));
+  const st = clear($("rsStats"));
+  const have = d.docs.filter((x) => x.exists).length;
+  [["연구 문서", `${have} / ${d.docs.length}`], ["모델 카드", String(d.model_cards)], ["가설", String(d.hypotheses.length)],
+   ["시험 기록", `${d.trials.runs}회 · ${d.trials.tried}조합`], ["통과 기록", String(d.trials.passed)]]
+    .forEach(([k, x]) => { const c = el("div", "stat"); c.appendChild(el("span", null, k)); c.appendChild(el("b", "num", x)); st.appendChild(c); });
+  const g = clear($("rsGrid"));
+  const gates = rsCard("검증 게이트", "하나라도 미검증이면 승격하지 않습니다.");
+  gates.appendChild(table(["게이트", "기준", "상태"], d.gates.map((x) => [x.name, x.about, ""])));
+  [...gates.querySelectorAll("tbody tr")].forEach((tr, i) => tr.lastChild.appendChild(badge(d.gates[i].status)));
+  g.appendChild(gates);
+  const hy = rsCard("가설 레지스트리", "사전 등록한 가설만 검증합니다. 실패도 기록합니다.");
+  if (!d.hypotheses.length) hy.appendChild(el("p", "empty-hint", "등록된 가설이 없습니다. (data/research/hypotheses.json)"));
+  else { hy.appendChild(table(["ID", "가설", "순성과", "상태", "이유"], d.hypotheses.map((h) => [h.id, h.name, h.net || "-", "", h.reason || "-"])));
+    [...hy.querySelectorAll("tbody tr")].forEach((tr, i) => tr.children[3].appendChild(badge(d.hypotheses[i].status))); }
+  g.appendChild(hy);
+  const docs = rsCard("연구 문서", "docs/quant_research/");
+  docs.appendChild(table(["문서", "내용", "상태"], d.docs.map((x) => [x.title, x.about, x.exists ? `작성됨 · ${clock(x.mtime)}` : "미작성"])));
+  g.appendChild(docs);
+  const roles = rsCard("연구 조직 역할", "저자는 자기 결과를 승인할 수 없고, 에이전트는 주문 권한이 없습니다.");
+  roles.appendChild(table(["역할", "책임"], d.roles.map((r) => [r.name, r.duty])));
+  g.appendChild(roles);
+  const lit = rsCard("문헌 지도 (조사 시작점)", "전문 대조 전이라 모두 미확인입니다. 채택 목록이 아닙니다.");
+  const ul = el("ul", "lit");
+  d.literature.forEach((l) => {
+    const li = el("li"), a = el("a", null, l.title); a.href = l.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    li.appendChild(a); li.appendChild(el("span", "rs-sub", ` · ${l.use}`)); li.appendChild(badge("UNVERIFIED")); ul.appendChild(li);
+  });
+  lit.appendChild(ul); g.appendChild(lit);
+  const n = rsCard("원칙"); d.notes.forEach((t) => n.appendChild(el("p", "news-line", t))); g.appendChild(n);
+}
+function setPage(p) {
+  state.page = p;
+  $("pageTrade").setAttribute("aria-pressed", String(p === "trade")); $("pageResearch").setAttribute("aria-pressed", String(p === "research"));
+  $("pageTelemetry").setAttribute("aria-pressed", String(p === "telemetry"));
+  $("tradeLayout").hidden = p !== "trade"; $("research").hidden = p !== "research"; $("telemetry").hidden = p !== "telemetry";
+  if (p === "research") renderResearch();
+  if (p === "telemetry") renderTelemetry();
+}
+$("pageTelemetry").addEventListener("click", () => setPage("telemetry"));
+setInterval(() => { if (state.page === "telemetry") renderTelemetry(); }, 10000);
+$("pageTrade").addEventListener("click", () => setPage("trade"));
+$("pageResearch").addEventListener("click", () => setPage("research"));
+setInterval(() => { if (state.page === "research") renderResearch(); }, 30000);
+
+/* ---------- Cognitive Telemetry Stream (읽기 전용, 모든 동적 텍스트는 textContent) ---------- */
+const FAM_KO = { claude: "Claude", gemini: "Gemini", quant: "퀀트", stat: "통계", ml: "머신러닝" };
+const REG_KO = { BULL: "강세", SIDEWAYS: "횡보", VOLATILE: "변동성", CRASH: "붕괴" };
+const GATE_STEPS = [["generated", "제안"], ["spec", "명세"], ["lookahead", "룩어헤드"], ["passed", "관문 통과"], ["shadow", "그림자"], ["scorecard", "성적표"], ["promoted", "모의승격"]];
+const nnum = (v) => (typeof v === "number" && isFinite(v) ? v : null);
+const fx = (v, d = 2) => (nnum(v) === null ? "-" : v.toFixed(d));
+function bar(frac, cls) {
+  const w = el("div", "tbar"), f = el("div", "tbar-fill " + (cls || ""));
+  const n = nnum(frac); f.style.width = Math.max(0, Math.min(100, (n === null ? 0 : n) * 100)).toFixed(1) + "%";
+  w.appendChild(f); return w;
+}
+function tcard(title) { const c = el("section", "card"); c.appendChild(el("h3", null, title)); return c; }
+function kv(label, frac, text, cls) {
+  const r = el("div", "trow"); r.appendChild(el("span", "tlabel", label)); r.appendChild(bar(frac, cls)); r.appendChild(el("span", "num", text)); return r;
+}
+function tensorTable(symbols) {
+  const rows = [];
+  Object.keys(symbols || {}).sort().forEach((sym) => {
+    const e = symbols[sym] || {}, fused = e.fused || {};
+    (Array.isArray(e.beliefs) ? e.beliefs : []).forEach((b) => {
+      b = b || {};
+      rows.push([sym, FAM_KO[b.family] || String(b.family || b.model_family || "-"), fx(b.p_up, 3), fx(b.expected_return_bps, 1), fx(b.return_std_bps, 1),
+        fx(b.epistemic_uncertainty, 3), String(b.falsification_trigger || "-")]);
+    });
+    rows.push([sym, "융합", fx(fused.p_up, 3), fx(fused.expected_return_bps, 1), fx(fused.return_std_bps, 1), fx(fused.epistemic_uncertainty, 3),
+      `JSD ${fx(fused.jsd, 3)} · 크기×${fx(fused.size_multiplier, 2)}${fused.need_more_data ? " · 데이터 부족" : ""}`]);
+  });
+  if (!rows.length) return el("p", "muted", "ANIP 텐서 데이터가 아직 없습니다.");
+  return table(["종목", "모델가족", "p_up", "μ(bps)", "σ(bps)", "불확실성", "무효화조건/비고"], rows);
+}
+async function renderTelemetry() {
+  const root = $("telemetry");
+  const [d, rl] = await Promise.all([api.get("/api/telemetry"), api.get("/api/reports")]);
+  if (state.page !== "telemetry") return;
+  clear(root);
+  if (!d) { root.appendChild(el("p", "muted", "텔레메트리를 불러오지 못했습니다.")); return; }
+  const tel = d.telemetry || {}, anip = d.anip || {}, hyp = d.hypotheses || {};
+  root.appendChild(el("h2", null, "Cognitive Telemetry Stream"));
+  const c1 = tcard("ANIP 텐서 스트림 (종목 · 모델가족)");
+  c1.appendChild(tensorTable(anip.symbols)); root.appendChild(c1);
+
+  const c2 = tcard("Claude–Gemini 불일치(JSD)");
+  const jm = nnum(tel.jsd_mean);
+  c2.appendChild(kv("평균 JSD", jm === null ? 0 : jm / 0.693, fx(jm, 3), jm !== null && jm > 0.25 ? "bad" : "ok"));
+  Object.keys(tel.jsd_by_symbol || {}).sort().forEach((s) => { const v = nnum(tel.jsd_by_symbol[s]); c2.appendChild(kv(s, v === null ? 0 : v / 0.693, fx(v, 3), v !== null && v > 0.25 ? "bad" : "ok")); });
+  root.appendChild(c2);
+
+  const c3 = tcard("HMM 국면 확률");
+  const rp = tel.regime_posterior || {};
+  ["BULL", "SIDEWAYS", "VOLATILE", "CRASH"].forEach((k) => c3.appendChild(kv(REG_KO[k], nnum(rp[k]), nnum(rp[k]) === null ? "-" : (rp[k] * 100).toFixed(1) + "%", k === "CRASH" ? "bad" : k === "VOLATILE" ? "warn" : "ok")));
+  root.appendChild(c3);
+
+  const c4 = tcard("RMT 시스템 위험");
+  const rmt = tel.rmt || {}, ar = nnum(rmt.absorption_ratio);
+  c4.appendChild(kv("흡수율", ar, ar === null ? "-" : (ar * 100).toFixed(1) + "%", ar !== null && ar > 0.8 ? "bad" : ar !== null && ar > 0.6 ? "warn" : "ok"));
+  c4.appendChild(el("p", "muted num", `유효 순위 ${fx(rmt.effective_rank, 1)}`)); root.appendChild(c4);
+
+  const c5 = tcard("알파 팩토리 관문");
+  const hs = tel.hypotheses || {}, by = hyp.by_status || {};
+  const ALIAS = { spec: "specified", lookahead: "lookahead_tested", passed: "gauntlet", promoted: "promoted_paper" };
+  const cnt = (k) => (nnum(hs[k]) !== null ? hs[k] : nnum(by[k]) !== null ? by[k] : nnum(by[ALIAS[k]]) !== null ? by[ALIAS[k]] : 0);
+  const steps = el("div", "tsteps");
+  GATE_STEPS.forEach(([k, label], i) => { const s = el("div", "tstep"); s.appendChild(el("b", "num", String(cnt(k)))); s.appendChild(el("span", null, (i ? "→ " : "") + label)); steps.appendChild(s); });
+  c5.appendChild(steps);
+  const rej = el("div", null); rej.appendChild(el("b", null, `기각 ${nnum(hs.rejected) !== null ? hs.rejected : (hyp.rejected || []).length}건`));
+  const ul = el("ul", "tlist"); (hyp.rejected || []).slice(-10).forEach((h) => ul.appendChild(el("li", null, `${h.id} ${h.statement} — ${h.reason || "사유 없음"}`)));
+  rej.appendChild(ul); c5.appendChild(rej); root.appendChild(c5);
+
+  const c6 = tcard("모델 교정 · LLM 쿼터");
+  const ms = tel.model_scores || {}, rows = Object.keys(ms).sort().map((f) => [FAM_KO[f] || f, fx((ms[f] || {}).brier, 4), fx((ms[f] || {}).bss, 3), fx((ms[f] || {}).logloss, 4), String((ms[f] || {}).n ?? "-")]);
+  c6.appendChild(rows.length ? table(["모델", "Brier", "BSS", "LogLoss", "표본"], rows) : el("p", "muted", "교정 점수가 아직 없습니다."));
+  const lu = tel.llm_usage || {}, lrows = Object.keys(lu).sort().map((f) => { const u = lu[f] || {}; return [FAM_KO[f] || f, String(u.calls ?? 0), String(u.ok ?? 0), String(u.fail ?? 0), String(u.quota_hits ?? 0), u.cooldown_until ? clock(u.cooldown_until) : "-"]; });
+  c6.appendChild(lrows.length ? table(["LLM", "호출", "성공", "실패", "쿼터 초과", "쿨다운 해제"], lrows) : el("p", "muted", "LLM 사용 기록이 없습니다."));
+  root.appendChild(c6);
+
+  const get = (k) => (tel[k] !== undefined && tel[k] !== null ? tel[k] : d[k]);
+  const c8 = tcard("시장 · 정보이론 지표");
+  const sv = (v, dg) => (nnum(v) === null ? "-" : v.toFixed(dg));
+  const pe = get("permutation_entropy"), vx = get("vix"), vt = get("vetoes_today");
+  const peVal = nnum(pe) !== null ? pe : (pe && typeof pe === "object" ? nnum(pe.value) : null);
+  c8.appendChild(el("p", "num", `VIX ${sv(nnum(vx) !== null ? vx : (vx && nnum(vx.value)), 1)} · 순열 엔트로피 ${sv(peVal, 3)} · 오늘 거부 ${Array.isArray(vt) ? vt.length : nnum(vt) !== null ? vt : "-"}건`));
+  const tl = get("transfer_entropy"), links = Array.isArray(tl) ? tl : (tl && Array.isArray(tl.links) ? tl.links : []);
+  const lrows2 = links.filter((x) => x && typeof x === "object").slice(0, 12).map((x) => [String(x.src ?? "-"), String(x.dst ?? "-"), fx(x.te, 4)]);
+  c8.appendChild(lrows2.length ? table(["원천", "대상", "TE"], lrows2) : el("p", "muted", "전달 엔트로피 링크: -"));
+  root.appendChild(c8);
+
+  const c9 = tcard("LLM 사용량 (Claude · Gemini · Codex · Antigravity)");
+  const ub = d.usage_board || {}, fam = ub.llm_families, tools = Array.isArray(ub.tools) ? ub.tools : [];
+  const urows = [];
+  ["claude", "gemini", "codex", "antigravity"].forEach((k) => {
+    const fe = fam && !Array.isArray(fam) && typeof fam === "object" ? fam[k] : Array.isArray(fam) ? fam.find((x) => x && (x.key === k || x.name === k)) : null;
+    const t = tools.find((x) => x && (x.key === k || String(x.name || "").toLowerCase().includes(k))) || {};
+    const w = Array.isArray(t.windows) && t.windows[0] ? t.windows[0] : {};
+    const f = fe && typeof fe === "object" ? fe : {};
+    const u = (tel.llm_usage || {})[k] || {};
+    urows.push([k, f.calls ?? u.calls ?? "-", f.ok ?? u.ok ?? "-", f.fail ?? u.fail ?? "-", nnum(w.used) === null ? "-" : fx(w.used, 0) + "%"]);
+  });
+  c9.appendChild(table(["도구", "호출", "성공", "실패", "사용률"], urows));
+  root.appendChild(c9);
+
+  const c7 = tcard("리포트");
+  const list = (rl && rl.reports) || [], view = el("pre", "tpreview", "리포트를 선택하세요.");
+  if (!list.length) c7.appendChild(el("p", "muted", "리포트가 아직 없습니다."));
+  const ul2 = el("ul", "tlist");
+  list.forEach((r) => {
+    const li = el("li"), b = el("button", "link", `${r.name} (${Math.max(1, Math.round(r.size / 1024))}KB)`); b.type = "button";
+    b.addEventListener("click", async () => {
+      if (r.ext === "xlsx") { view.textContent = "엑셀 파일은 아래 다운로드 링크로 받습니다."; return; }
+      try { const resp = await fetch("/api/report?name=" + encodeURIComponent(r.name), { credentials: "same-origin", cache: "no-store" }); view.textContent = resp.ok ? (await resp.text()).slice(0, 20000) : "불러오지 못했습니다."; } catch (e) { view.textContent = "불러오지 못했습니다."; }
+    });
+    const a = el("a", null, " 다운로드"); a.setAttribute("href", "/api/report?download=1&name=" + encodeURIComponent(r.name)); a.setAttribute("rel", "noopener");
+    li.appendChild(b); li.appendChild(a); ul2.appendChild(li);
+  });
+  c7.appendChild(ul2); c7.appendChild(view); root.appendChild(c7);
+}
 boot();
 setInterval(poll, 2500);
 setInterval(loadUsage, 15000);

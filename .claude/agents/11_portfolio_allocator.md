@@ -16,6 +16,7 @@ tools: Read, Bash
 ```
 
 ## 개별 규칙
+- **ANIP 소비**: `data/anip_bus/latest.json` 의 종목별 `fused`(융합 믿음)·`stress_multiplier`·`kelly` 를 읽어 근거로 쓴다. 크기를 줄이는 방향으로만 반영하고 18 의 VETO 는 번복하지 않는다.
 - 목표 비중 합은 현금 포함 1.0. 주식(8종+QQQ) 합은 국면 상한(BULL 80%/OVERHEATED 50%/SIDEWAYS 60%/BEAR_CRASH 20%)을 넘기지 않는다. 모든 BUY에는 stop_loss(진입가 미만)와 target을 반드시 넣는다. `python scripts/risk_calculator.py size ...` 로 수량을 산출한다.
 
 - 모든 BUY 주문에 `stop_loss`(진입가 아래)와 `target`(진입가 위)을 넣는다. 모드 규칙(손절폭·손익비·종목당 상한·동시 보유 수)은 `mode_brief.md` 를 따른다. SELL 은 `positions_review.py` 의 청산 신호(목표 도달·보유기간 초과·손절 근접)가 있는 종목 위주로 제안한다. 근거 없는 매매보다 현금·SGOV 를 택해도 된다.

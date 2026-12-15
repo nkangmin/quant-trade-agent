@@ -75,7 +75,8 @@ def close_time(day: date) -> datetime:
 
 def day_return(state: dict, session: dict) -> float:
     start = float(session.get("start_equity") or 0)
-    return common.equity(state, state.get("last_prices")) / start - 1 if start else 0.0
+    import futures_book
+    return futures_book.equity_with_futures(state) / start - 1 if start else 0.0
 
 
 def guard(orders: list[dict], state: dict, session: dict | None = None) -> list[str]:
@@ -171,6 +172,25 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
             peaks.pop(t, None)
             done.append({"ticker": t, "why": why, "price": res["avg_price"], "pnl": res.get("realized_pnl") or 0})
         state["last_prices"].update(prices)
+        common.save_state(state)
+    return done
+
+
+def run_futures(now: datetime) -> list[dict]:
+    """선물 모의 장부 점검(손절·목표·차단기·증거금·만기). 선물이 없으면 시세도 받지 않는다."""
+    import futures_book
+    if not common.is_paper():
+        return []
+    with common.ledger_lock():
+        state = common.load_state()
+        if not state.get("futures"):
+            return []
+        syms = sorted({f["symbol"] for f in state["futures"]})
+        raw = yahoo_prices([futures_book.YAHOO[x] for x in syms])
+        prices = {x: raw[futures_book.YAHOO[x]] for x in syms if futures_book.YAHOO[x] in raw}
+        s = read()
+        day_ret = day_return(state, s) if s.get("active") and s.get("start_equity") else None
+        done = futures_book.guard_cycle(state, prices, day_ret, risk_policy.CIRCUIT_BREAKER, now.date())
         common.save_state(state)
     return done
 
@@ -417,6 +437,43 @@ def shadow_step(mode: str, now: datetime | None = None) -> list[str]:
         return []
 
 
+def record_anip_bus() -> dict | None:
+    """라운드 뒤 ANIP 버스의 최신 요약(종목 수·JSD·kelly)을 세션 상태에 남긴다. 버스가 없거나 오류면 건너뛴다."""
+    try:
+        import anip_bus
+        d = anip_bus.latest()
+        syms = d.get("symbols") or {}
+        if not syms:
+            return None
+        info = {"ts": d.get("ts"), "n": len(syms), "jsd": {k: (v.get("fused") or {}).get("jsd") for k, v in syms.items()},
+                "kelly": {k: v.get("kelly") for k, v in syms.items()}}
+        write(anip_bus=info)
+        return info
+    except Exception:       # noqa: BLE001  버스는 부가 정보다: 실패해도 매매 흐름은 계속한다
+        return None
+
+
+def _cognitive_step(mode: str, phase: str = "full") -> dict | None:
+    """V3 인지 라운드. phase: pre(사전확률+Gemini) | fuse(Claude ANIP 융합·반증·버스) | full. 실패해도 라운드는 계속한다."""
+    try:
+        import cognitive_round
+        out = cognitive_round.run_round_symbols(cognitive_round.default_symbols(mode), phase=phase)
+        return out.get("brief")
+    except Exception as e:  # noqa: BLE001
+        print("인지 라운드 실패:", type(e).__name__, e, flush=True)
+        return None
+
+
+def _telemetry_step() -> dict | None:
+    try:
+        import telemetry
+        fn = getattr(telemetry, "refresh", None)
+        return fn() if fn else None
+    except Exception as e:  # noqa: BLE001
+        print("텔레메트리 갱신 실패:", type(e).__name__, e, flush=True)
+        return None
+
+
 def run_round(n: int, mode: str, script=None, runner=None):
     import web_control
     script = script or _script
@@ -435,11 +492,20 @@ def run_round(n: int, mode: str, script=None, runner=None):
     translate_in_background()                    # 안티그래비티 번역 서기: 사람이 읽을 뉴스 번역 (매매와 무관)
     write_watch_files(common.load_state())
     shadow_step(mode)
-    if not engine.plan(mode, n)["steps"]:
+    has_steps = bool(engine.plan(mode, n)["steps"])
+    if has_steps:
+        log_step.stage(f"라운드 {n}: 인지 융합(ANIP)")
+        _cognitive_step(mode, "pre")                 # A) 사전확률 + Gemini 만(Claude 호출 0). 실패해도 계속
+    if not has_steps:
+        _telemetry_step()
         log_step.stage("엔진 후보 없음: 에이전트 대기")
         return SKIPPED
     log_step.stage(f"라운드 {n}: 에이전트 판단 중")
-    return run_chief(f"/round {n}", runner)
+    ok = run_chief(f"/round {n}", runner)               # B) Claude 조율자(/round)
+    _cognitive_step(mode, "fuse")                       # C) debate_log 의 Claude ANIP 융합·교차 반증·버스 발행
+    _telemetry_step()
+    record_anip_bus()
+    return ok
 
 
 # ---------------------------------------------------------------- 토큰 3% 미만: 그날 마무리
@@ -517,6 +583,24 @@ def status_text() -> str:
             f"보유 {', '.join(state.get('positions') or {}) or '없음'}")
 
 
+def _calibrate_step() -> dict | None:
+    try:
+        import calibrate_outcomes
+        return calibrate_outcomes.run()
+    except Exception as e:  # noqa: BLE001  모듈 부재·오류는 마감을 막지 않는다
+        print("결과 교정 실패:", type(e).__name__, e, flush=True)
+        return None
+
+
+def _institutional_step(send: bool) -> list | None:
+    try:
+        import institutional_report
+        return institutional_report.deliver(date=None, send=send, narrative=True)
+    except Exception as e:  # noqa: BLE001
+        print("기관 보고서 실패:", type(e).__name__, e, flush=True)
+        return None
+
+
 def finalize(reason: str, send=True, script=None) -> None:
     script = script or _script
     write(status="마감 보고 중")
@@ -524,8 +608,15 @@ def finalize(reason: str, send=True, script=None) -> None:
     if send:
         script("scorecard.py", "record", timeout=120)          # 오늘 성적을 남긴 뒤 보고서를 보낸다
         script("integrity.py", timeout=60)
-        script("send_telegram.py", "--lesson", "", "--outcome",
-               "SUCCESS" if day_return(common.load_state(), read()) >= 0 else "FAIL", timeout=180)
+        outcome = "SUCCESS" if day_return(common.load_state(), read()) >= 0 else "FAIL"
+        try:
+            common.add_lesson(f"{datetime.now(NY).date().isoformat()} 마감({reason}): 당일 수익률 기준 {outcome}", outcome)
+        except Exception as e:  # noqa: BLE001
+            print("교훈 저장 실패:", type(e).__name__, e, flush=True)
+    _calibrate_step()                                          # 지난 예측의 결과를 교정 장부에 붙인다
+    if send:
+        if _institutional_step(True) is None:                  # 일차 발송: 기관 보고서(서사 포함). 실패 때만 기존 텔레그램 폴백
+            script("send_telegram.py", "--lesson", "", "--outcome", outcome, timeout=180)
     write(active=False, status=f"종료({reason})")
     log_step.stage("오늘 세션 종료. 에이전트 휴식")
     if send:
@@ -577,6 +668,11 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
         for x in run_exits(prices, peaks, now_fn(), winddown=bool(s.get("winddown"))):
             event = True
             msg = f"{x['why']}: {x['ticker']} ${x['price']:,.2f} · 손익 {x['pnl']:+.2f}$"
+            log_step.say("19", msg)
+            notify("💱 " + msg)
+        for x in run_futures(now_fn()):
+            event = True
+            msg = f"선물 {x['reason']}: {x['symbol']} {x.get('filled_qty')}계약 {x.get('avg_price')} · 손익 {x.get('realized_pnl', 0):+.2f}$"
             log_step.say("19", msg)
             notify("💱 " + msg)
         for t, px in prices.items():                       # 급변하면 라운드를 앞당긴다

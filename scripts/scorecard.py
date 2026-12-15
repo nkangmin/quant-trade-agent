@@ -35,27 +35,38 @@ def trading_day(now: datetime) -> bool:
 
 
 def qqq_close(day: str, download=None) -> float | None:
+    return _close("QQQ", day, download)
+
+
+def spy_close(day: str, download=None) -> float | None:
+    """SPY 종가 (QQQ 와 같은 수집 방식: market_feed.download 일봉 → 시세 수집기 charts/SPY.json). 없으면 None."""
+    return _close("SPY", day, download)
+
+
+def _close(sym: str, day: str, download=None) -> float | None:
     import market_feed
-    data = (download or market_feed.download)(["QQQ"], "1d", "10d")
-    d = data.get("QQQ")
+    data = (download or market_feed.download)([sym], "1d", "10d")
+    d = data.get(sym)
     if d is not None:
         hit = d[d.index.strftime("%Y-%m-%d") == day]
         if len(hit):
             return float(hit["close"].iloc[-1])
     # 제공처가 마지막 날 일봉을 비워 주는 때가 있다. 앞서 시세 수집기가 저장한 같은 날 종가를 쓴다 (없으면 기록하지 않는다).
-    for row in reversed((load_json(common.DATA / "charts" / "QQQ.json", {}) or {}).get("daily", [])):
+    for row in reversed((load_json(common.DATA / "charts" / f"{sym}.json", {}) or {}).get("daily", [])):
         if datetime.fromtimestamp(row[0], timezone.utc).date().isoformat() == day:
             return float(row[4])
     return None
 
 
-def record(day: str, qqq: float, state: dict | None = None, rules: dict | None = None) -> dict:
+def record(day: str, qqq: float, state: dict | None = None, rules: dict | None = None, spy: float | None = None) -> dict:
     state = state if state is not None else common.load_state()
     rules = rules if rules is not None else shadow.load()
     prices = state.get("last_prices") or {}
     row = {"date": day, "equity": round(common.equity(state, prices), 4), "qqq": round(float(qqq), 4),
            "rules": round(common.equity(rules, {**(rules.get("last_prices") or {}), **prices}), 4),
            "positions": len(state.get("positions") or {})}
+    if spy:                       # 구 행에는 spy 가 없다 (하위호환: 지어 채우지 않는다)
+        row["spy"] = round(float(spy), 4)
     kept = [r for r in rows() if r.get("date") != day]
     save_json(path(), sorted(kept + [row], key=lambda r: r["date"])[-KEEP:])
     return row
@@ -83,6 +94,8 @@ def summary(data: list[dict] | None = None) -> dict:
     out = {"days": n, "from": data[0]["date"] if data else None, "to": data[-1]["date"] if data else None,
            "agents": _stats([r["equity"] for r in data]), "rules": _stats([r["rules"] for r in data]),
            "qqq": _stats([r["qqq"] for r in data])}
+    if data and all(r.get("spy") for r in data):
+        out["spy"] = _stats([r["spy"] for r in data])
     if n < 1:
         out["verdict"] = "기록이 아직 없습니다."
         return out
@@ -109,7 +122,11 @@ def record_today(now: datetime | None = None, download=None) -> dict | None:
         return None
     day = now.date().isoformat()
     price = qqq_close(day, download)
-    return record(day, price) if price else None
+    try:
+        spy = spy_close(day, download)
+    except Exception:             # SPY 는 보조 기록: 실패해도 QQQ 성적표는 남긴다
+        spy = None
+    return record(day, price, spy=spy) if price else None
 
 
 def main(argv=None) -> int:

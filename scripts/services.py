@@ -22,7 +22,7 @@ from common import DATA, ROOT, load_json  # noqa: E402
 PIDS, LOGS = DATA / "pids", DATA / "logs"
 SCRIPTS = ROOT / "scripts"
 SERVICES = {
-    "dashboard": ["dashboard.py"],
+    "dashboard": ["dashboard.py", "--no-login"],
     "market_feed": ["market_feed.py", "--loop"],
     "live_feed": ["live_feed.py"],
     "news_feed": ["news_feed.py", "--loop"],

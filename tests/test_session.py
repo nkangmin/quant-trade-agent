@@ -131,6 +131,110 @@ def test_finalize_uses_patched_runner(monkeypatch):
     monkeypatch.setattr(session, "_script", lambda *a, **k: ran.append(a[0]))
     monkeypatch.setattr(session, "notify", said.append)
     monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setattr(session, "_calibrate_step", lambda: None)
+    monkeypatch.setattr(session, "_institutional_step", lambda send: None)
     session.write(active=True, mode="beast", start_equity=1000)
     session.finalize("정규장 마감")
     assert ran == ["scorecard.py", "integrity.py", "send_telegram.py", "services.py"] and not session.read()["active"] and said
+
+
+@pytest.fixture(autouse=True)
+def _tmp_lessons(tmp_path, monkeypatch):
+    saved = []
+    monkeypatch.setattr(session.common, "add_lesson", lambda text, outcome="SUCCESS", **k: saved.append((text, outcome)) or [])
+    return saved
+
+
+def test_finalize_deliver_failure_falls_back_to_send_telegram_and_saves_lesson(monkeypatch, _tmp_lessons):
+    calls = []
+    monkeypatch.setattr(session, "_script", lambda *a, **k: calls.append(a[0]))
+    monkeypatch.setattr(session, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setattr(session, "_calibrate_step", lambda: None)
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    _fake_mod(monkeypatch, "institutional_report", deliver=boom)
+    session.write(active=True, mode="beast", start_equity=1000)
+    session.finalize("정규장 마감")
+    assert calls.count("send_telegram.py") == 1 and _tmp_lessons
+
+
+def _fake_mod(monkeypatch, name, **fns):
+    import sys
+    import types
+    m = types.ModuleType(name)
+    for k, v in fns.items():
+        setattr(m, k, v)
+    monkeypatch.setitem(sys.modules, name, m)
+
+
+def test_finalize_calls_calibrate_then_deliver_and_isolates_failures(monkeypatch):
+    calls = []
+    monkeypatch.setattr(session, "_script", lambda *a, **k: calls.append(a[0]))
+    monkeypatch.setattr(session, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    _fake_mod(monkeypatch, "calibrate_outcomes", run=lambda now=None: calls.append("calibrate") or {})
+    _fake_mod(monkeypatch, "institutional_report", deliver=lambda date=None, send=True, narrative=False: calls.append(f"deliver:{send}:{narrative}") or [])
+    session.write(active=True, mode="beast", start_equity=1000)
+    session.finalize("정규장 마감")
+    assert calls.index("deliver:True:True") > calls.index("calibrate")
+    assert "send_telegram.py" not in calls                       # 일차 발송 성공 시 중복 텔레그램 없음
+    assert calls[-1] == "services.py" and not session.read()["active"]
+    # 두 모듈이 터져도 마감은 끝까지 간다
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    _fake_mod(monkeypatch, "calibrate_outcomes", run=boom)
+    _fake_mod(monkeypatch, "institutional_report", deliver=boom)
+    session.write(active=True, mode="beast", start_equity=1000)
+    session.finalize("정규장 마감")
+    assert not session.read()["active"]
+
+
+def test_finalize_survives_missing_modules(monkeypatch):
+    import sys
+    monkeypatch.setattr(session, "_script", lambda *a, **k: None)
+    monkeypatch.setattr(session, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setitem(sys.modules, "calibrate_outcomes", None)      # import 하면 ImportError
+    monkeypatch.setitem(sys.modules, "institutional_report", None)
+    session.write(active=True, mode="beast", start_equity=1000)
+    session.finalize("정규장 마감")
+    assert not session.read()["active"]
+
+
+def test_run_round_runs_cognitive_then_telemetry_and_survives_failure(monkeypatch):
+    import engine
+    order = []
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setattr(session, "write_watch_files", lambda state: [])
+    monkeypatch.setattr(session, "shadow_step", lambda mode: [])
+    monkeypatch.setattr(session, "collect_in_background", lambda *a, **k: None)
+    monkeypatch.setattr(session, "translate_in_background", lambda *a, **k: None)
+    monkeypatch.setattr(session, "run_chief", lambda cmd, runner: order.append("chief") or True)
+    monkeypatch.setattr(session, "record_anip_bus", lambda: None)
+    monkeypatch.setattr(engine, "plan", lambda mode, n, now=None: {"steps": [["11"]]})
+    def cog(phase):
+        order.append(f"cognitive:{phase}")
+        raise RuntimeError("실패해도 계속")
+    import cognitive_round
+    monkeypatch.setattr(cognitive_round, "default_symbols", lambda mode=None: ["AAA"])
+    monkeypatch.setattr(cognitive_round, "run_round_symbols", lambda syms, **k: cog(k.get("phase")))
+    _fake_mod(monkeypatch, "telemetry", refresh=lambda today=None: order.append("telemetry") or {})
+    assert session.run_round(1, "long", script=lambda *a, **k: None, runner=lambda *a: 0) is True
+    assert order == ["cognitive:pre", "chief", "cognitive:fuse", "telemetry"]
+
+
+def test_run_round_skips_cognitive_without_candidates_but_refreshes_telemetry(monkeypatch):
+    import engine
+    order = []
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setattr(session, "write_watch_files", lambda state: [])
+    monkeypatch.setattr(session, "shadow_step", lambda mode: [])
+    monkeypatch.setattr(session, "collect_in_background", lambda *a, **k: None)
+    monkeypatch.setattr(session, "translate_in_background", lambda *a, **k: None)
+    monkeypatch.setattr(session, "_cognitive_step", lambda mode, phase="full": order.append("cognitive"))
+    monkeypatch.setattr(engine, "plan", lambda mode, n, now=None: {"steps": []})
+    _fake_mod(monkeypatch, "telemetry", refresh=lambda today=None: order.append("telemetry") or {})
+    assert session.run_round(1, "long", script=lambda *a, **k: None, runner=lambda *a: 0) == session.SKIPPED
+    assert order == ["telemetry"]

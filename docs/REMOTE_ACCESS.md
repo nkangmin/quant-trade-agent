@@ -5,7 +5,7 @@
 
 ## 1. 관리자 계정 2개 만들기 (맥 터미널, 1회)
 
-    cd "$HOME/Documents/나스닥 투자 에이전트"
+    cd "$HOME/Documents/퀀트 투자 에이전트"
     source .venv/bin/activate
     python scripts/dashboard_auth.py add 내아이디
     python scripts/dashboard_auth.py add 동료아이디
@@ -19,10 +19,10 @@
 
 ## 3. 대시보드를 도메인으로 연결
 
-    cd "$HOME/Documents/나스닥 투자 에이전트"
+    cd "$HOME/Documents/퀀트 투자 에이전트"
     .venv/bin/python scripts/domain_setup.py
 
-맥 이름을 `swarmdesk` 로 바꾸고 `https://swarmdesk.<내 테일넷>.ts.net` 주소를 알려 줍니다. 해제는 `--off`.
+맥 이름을 `quant-desk` 로 바꾸고 `https://quant-desk.<내 테일넷>.ts.net` 주소를 알려 줍니다. 해제는 `--off`.
 **Funnel 은 쓰지 마세요**(공개 인터넷에 열림). 이 화면에는 투자 시작·청산 버튼이 있습니다.
 
 ## 4. 두 번째 관리자가 접속하게 하기

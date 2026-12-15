@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +19,52 @@ import modes
 import risk_policy  # noqa: E402
 
 EARNINGS_BLACKOUT_DAYS = 2  # D-2 ~ D-Day
+ANIP_MAX_AGE_H = 6          # 이보다 오래된 ANIP 버스 항목은 무시한다(영향 없음)
+
+
+def _anip_entry(ticker: str, now: datetime | None = None, path=None):
+    """ANIP 버스에서 신선한(6시간 이내) 종목 항목을 돌려준다. 없거나 낡았거나 깨졌으면 None."""
+    try:
+        import anip_bus
+        doc = anip_bus.latest(path)
+        ent = (doc.get("symbols") or {}).get(str(ticker).upper())
+        if not isinstance(ent, dict):
+            return None
+        ts = (ent.get("fused") or {}).get("ts_utc") or doc.get("ts")
+        t = datetime.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S")
+        age = ((now or datetime.now(timezone.utc).replace(tzinfo=None)) - t).total_seconds() / 3600
+        if age < -0.1 or age > ANIP_MAX_AGE_H:
+            return None
+        return ent
+    except Exception:       # noqa: BLE001  버스는 부가 정보: 읽기 실패는 기존 한도만 적용한다
+        return None
+
+
+def anip_violations(orders: list, val: dict, total: float, base_cap, now: datetime | None = None, path=None) -> list[str]:
+    """신선한 ANIP 항목이 있는 BUY 종목에 대해서만 '줄이는 방향' 검사를 더한다(기존 한도는 그대로 둔다).
+    kelly<=0 또는 stress_multiplier==0 이면 VETO, 사후 비중이 size_multiplier*stress_multiplier*기존 상한(base_cap(ticker))을 넘으면 VETO."""
+    out: list[str] = []
+    for t in sorted({o.get("ticker") for o in orders if str(o.get("side", "")).upper() == "BUY" and o.get("ticker")}):
+        ent = _anip_entry(t, now, path)
+        if ent is None:
+            continue
+        try:
+            kelly = float(ent.get("kelly", 0.0))
+            stm = min(max(float(ent.get("stress_multiplier", 1.0)), 0.0), 1.0)
+            sm = min(max(float((ent.get("fused") or {}).get("size_multiplier", 1.0)), 0.0), 1.0)   # 1 초과는 완화라 잘라낸다
+        except (TypeError, ValueError):
+            continue
+        if kelly <= 0:
+            out.append(f"{t}: ANIP 켈리 {kelly:.3f} <= 0 (우위 없음): 신규 매수 차단")
+            continue
+        if stm <= 0:
+            out.append(f"{t}: ANIP 스트레스 배수 0: 신규 매수 차단")
+            continue
+        cap = sm * stm * float(base_cap(t))
+        w = val.get(t, 0.0) / total if total > 0 else 0.0
+        if w > cap + 1e-9:
+            out.append(f"{t}: 종목 비중 {w:.1%} > ANIP 유효 상한 {cap:.1%} (size {sm:.2f} x stress {stm:.2f} x 기존 {float(base_cap(t)):.0%}): 수량 축소 필요")
+    return out
 
 
 def business_days_until(target: date, today: date) -> int:
@@ -181,6 +227,11 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
                     violations.append(f"{t}: 종목 비중 {v/total:.1%} > {mc['ko']} 한도 {limit:.0%}")
             elif t in RISK_ASSETS and t != "QQQ" and v / total > single_cap + 1e-9:
                 violations.append(f"{t}: 단일 종목 비중 {v/total:.1%} > {single_cap:.0%}")
+        if buys_present:
+            def _base(t):
+                lim = mc["leveraged_weight"] if (mc and t in modes.LEVERAGED) else None
+                return lim if lim is not None else single_cap
+            violations += anip_violations(orders, val, total, _base)
         if mc and buys_present:
             over = risk_policy.violation(state, positions, prices)
             if over:
@@ -235,6 +286,7 @@ def main(argv=None) -> int:
     v = sub.add_parser("validate")
     v.add_argument("proposal")
     v.add_argument("--mode", default=None, help="beast | scalp | long (기본: data/mode.json)")
+    v.add_argument("--no-log", action="store_true", help="VETO 감사 기록을 매매일지에 남기지 않는다")
     s = sub.add_parser("size")
     s.add_argument("--equity", type=float, required=True)
     s.add_argument("--price", type=float, required=True)
@@ -256,6 +308,14 @@ def main(argv=None) -> int:
     if extra:
         res = {**res, "verdict": "VETO", "violations": [*res["violations"], *extra]}
     print(json.dumps(res, ensure_ascii=False, indent=2))
+    if res["verdict"] == "VETO" and not a.no_log:
+        try:       # 감사 기록 실패가 판정을 바꾸지 않는다 (telemetry._vetoes_today 가 집계)
+            import trade_journal
+            trade_journal.record({"status": "VETO", "kind": "risk_veto", "mode": mode,
+                                  "symbol": ",".join(sorted({str(o.get("symbol", "")) for o in proposal.get("orders", []) if o.get("symbol")}))[:60],
+                                  "reason": "; ".join(str(x) for x in res.get("violations", []))[:300]})
+        except Exception:       # noqa: BLE001
+            pass
     return 0 if res["verdict"] == "APPROVED" else 3
 
 

@@ -76,6 +76,8 @@ def test_chief_falls_back_when_top_model_needs_credits(monkeypatch):
     monkeypatch.setattr(ag, "pending_results", lambda: False)
     import engine
     monkeypatch.setattr(engine, "plan", lambda mode, n, now=None: {"steps": [["11"]]})   # 실제 편성 파일을 쓰지 않는다
+    monkeypatch.setattr(session, "_cognitive_step", lambda mode, phase="full": None)     # 실제 LLM 호출 금지
+    monkeypatch.setattr(session, "_telemetry_step", lambda: None)
 
     def runner(cmd, env):
         used.append(cmd[cmd.index("--model") + 1])

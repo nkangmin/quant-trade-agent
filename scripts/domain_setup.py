@@ -1,4 +1,4 @@
-"""대시보드를 무료 도메인(https://swarmdesk.<내 테일넷>.ts.net)으로 연결한다.
+"""대시보드를 무료 도메인(https://quant-desk.<내 테일넷>.ts.net)으로 연결한다.
 
   python scripts/domain_setup.py            연결 (Tailscale 앱 설치·로그인을 먼저 해야 한다)
   python scripts/domain_setup.py --off      연결 해제
@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import DATA  # noqa: E402
 
-NAME = "swarmdesk"
+NAME = "quant-desk"
 PORT = 8501
 HOSTS = DATA / "dashboard_hosts.txt"
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"

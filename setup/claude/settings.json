@@ -27,7 +27,12 @@
       "Bash(python scripts/ta_engine.py*)",
       "Bash(python -c \"open('data/stop.flag'*)",
       "Write(data/*.md)",
-      "Bash(python scripts/arm_live.py --disarm*)"
+      "Bash(python scripts/arm_live.py --disarm*)",
+      "Bash(.venv/bin/python scripts/log_step.py*)",
+      "Bash(python scripts/cognitive_round.py*)",
+      "Bash(python scripts/institutional_report.py*)",
+      "Bash(python scripts/calibrate_outcomes.py*)",
+      "Bash(python scripts/telemetry.py*)"
     ],
     "deny": [
       "Read(.env)",

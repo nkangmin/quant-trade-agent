@@ -260,9 +260,11 @@ def _row(ts, x) -> list:
 
 def _say(line: str) -> None:
     import log_step
-    m = re.match(r"(\d\d:\d\d) \[(\d\d)[^\]]*\] (.*)", line)
+    m = re.match(r"(?:[-•]\s*)?(\d\d:\d\d) \[(\d\d)[^\]]*\] (.*)", line)
     if m:
         who, extra = ("04", "감시: ") if m.group(2) == "21" else (m.group(2), "")   # 감시원(21)은 04 이름으로 말한다
+        import run_state
+        run_state.agent(who, "RUNNING")
         log_step.say(who, f"[{m.group(1)}] {extra}{m.group(3)}")
 
 
@@ -278,6 +280,8 @@ class Screen:
         import common
         import log_step
         import replay
+        import run_state
+        run_state.start("replay", "beast", None, [], market_time=f"{self.day} 뉴욕 장 시작 전")
         replay.archive_live(DATA / "replay" / "live_before")
         replay.reset_sim(self.day, CAPITAL)
         self.state = common.default_state(CAPITAL)
@@ -290,6 +294,8 @@ class Screen:
         if self.state is None:
             self.prepare()
         self.symbol = symbol
+        import run_state
+        run_state.update(stage=f"{symbol} 재생 준비")
         d = self.daily[symbol]
         self.prior = d[d.index.strftime("%Y-%m-%d") < self.day]
         save_json(DATA / "ta" / f"{symbol}.json", ta_engine.analyze(self.prior, None, None, mode="scalp", symbol=symbol))
@@ -314,6 +320,8 @@ class Screen:
         self.said = len(log)
         self.state["last_prices"][sym] = last
         common.save_state(self.state, replay.SIM)
+        import run_state
+        run_state.update(stage=f"{sym} {at} 재생 중", market_time=f"{self.day} 뉴욕 {at}")
         log_step.stage(f"{self.day} {at} 재생 중 · 평가자산 ${common.equity(self.state, self.state['last_prices']):,.2f}")
 
     def fill(self, side: str, qty: float, px: float, ts: int, stop: float, target: float, reason: str) -> None:
@@ -357,6 +365,8 @@ class Screen:
         self.state["history"] = [{"date": (datetime.strptime(self.day, "%Y-%m-%d") - timedelta(days=1)).date().isoformat(),
                                   "equity": CAPITAL}, {"date": self.day, "equity": equity}]
         common.save_state(self.state, replay.SIM)
+        import run_state
+        run_state.finish("completed")
         log_step.stage(f"{self.day} 매매 재생 완료 · 평가자산 ${equity:,.2f}")
 
 
@@ -392,12 +402,19 @@ def main(argv=None) -> int:
     ap.add_argument("--live", action="store_true", help="봉 단위로 사이트에 실시간 재생")
     ap.add_argument("--delay", type=float, default=4.0, help="--live 에서 봉 하나당 기다리는 초")
     ap.add_argument("--countdown", type=int, default=0, help="--live 시작 전 화면을 열어 둘 준비 시간(초)")
+    ap.add_argument("--symbol", help="이 종목 하나만 후보로 재현 (예: AMZN)")
     ap.add_argument("--send", action="store_true", help="텔레그램 보고서·매매일지 (--publish 필요)")
     ap.add_argument("--saved", action="store_true", help="다시 매매하지 않고 저장된 결과를 올린다")
     a = ap.parse_args(argv)
     import market_feed
     symbols = sorted({s for m in ("beast", "scalp") for s in modes.universe_for(m)
                       if modes.is_risk_asset(s) and s not in modes.INDEX_ETFS and s not in modes.LEVERAGED and s != "QQQ"})
+    if a.symbol:
+        sym = a.symbol.upper()
+        if sym not in symbols:
+            print(f"{sym} 은 재현 가능한 종목 목록에 없습니다.")
+            return 1
+        symbols = [sym]
     intra = market_feed.download(symbols + ["QQQ"], "5m", "60d")
     daily = market_feed.download(symbols + ["QQQ"], "1d", "2y")
     day = random_day([str(d) for d, _ in intraday.sessions(intra["QQQ"])]) if a.day == "random" else a.day
@@ -410,8 +427,13 @@ def main(argv=None) -> int:
             log_step.stage(f"모의투자 재생 {left}초 전")
             time.sleep(min(10, left))
         worklog.add(f"{day} 모의투자 실시간 재생 시작")
-    result = json.loads((DATA / "replay_blind" / f"{day}.json").read_text()) if a.saved else \
-        run_day(day, intra, daily, practice=a.practice, watch=screen.watch if screen else None)
+    try:
+        result = json.loads((DATA / "replay_blind" / f"{day}.json").read_text()) if a.saved else \
+            run_day(day, intra, daily, practice=a.practice, watch=screen.watch if screen else None)
+    except BaseException as e:               # 중단·오류가 나도 '실행 중' 표시가 남지 않게 한다
+        import run_state
+        run_state.finish("cancelled" if isinstance(e, KeyboardInterrupt) else "failed", error=f"{type(e).__name__}: {e}")
+        raise
     folder = DATA / "replay_blind"
     folder.mkdir(parents=True, exist_ok=True)
     save_json(folder / f"{day}.json", result)

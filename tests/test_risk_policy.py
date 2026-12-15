@@ -93,3 +93,33 @@ def test_log_step_accepts_argument(tmp_path, monkeypatch):
     import log_step
     assert log_step.main(["step", "--agent", "03", "--text", '{"agent":"03","reason":"x"}']) == 0
     assert json.loads(log_step.DEBATE.read_text())["trade_mode"]["steps"]["03"]["reason"] == "x"
+
+
+# ── CLI VETO 감사 기록 → telemetry._vetoes_today ──────────────────────────────
+def _veto_run(tmp_path, monkeypatch, argv_extra=()):
+    import json as _j
+    import risk_calculator as rc
+    import telemetry
+    prop = tmp_path / "p.json"
+    prop.write_text(_j.dumps({"orders": [{"symbol": "ZZZ", "side": "BUY", "qty": 1, "price": 10.0}]}))
+    monkeypatch.setattr(rc, "validate_orders", lambda *a, **k: {"verdict": "VETO", "violations": ["손절 없음"]})
+    monkeypatch.setattr(rc, "load_state", lambda: {"cash_usd": 1000.0, "positions": {}, "peak_equity": 1000.0, "last_prices": {}})
+    monkeypatch.setattr(rc, "load_market_meta", lambda: {})
+    import loss_guard
+    import engine
+    monkeypatch.setattr(loss_guard, "violations", lambda *a, **k: [])
+    monkeypatch.setattr(loss_guard, "day_trade_violations", lambda *a, **k: [])
+    monkeypatch.setattr(engine, "violations", lambda *a, **k: [])
+    code = rc.main(["validate", str(prop), "--mode", "long", *argv_extra])
+    import trade_journal
+    return code, telemetry._vetoes_today(trade_journal.trade_date())
+
+
+def test_cli_veto_is_journaled_and_counted_by_telemetry(tmp_path, monkeypatch):
+    code, vetoes = _veto_run(tmp_path, monkeypatch)
+    assert code == 3 and any("손절 없음" in v for v in vetoes)
+
+
+def test_cli_veto_no_log_skips_journal(tmp_path, monkeypatch):
+    code, vetoes = _veto_run(tmp_path, monkeypatch, ("--no-log",))
+    assert code == 3 and not any("손절 없음" in v for v in vetoes)

@@ -55,3 +55,6 @@
 ## 무료 공개 자료 (`free_data.py`, 키 불필요)
 CBOE VIX · FINRA 공매도 거래량 · Nasdaq 거래정지(정지 종목 매수 차단). FRED 는 응답이 없었고, SEC 티커 목록은 거부(403)했습니다.
 키가 필요한 API(Alpha Vantage 등)는 계정을 직접 만드셔야 해서 연결하지 않았습니다.
+
+## V3 퀀트 코어 (`scripts/quant_core/`)
+`physics_econophysics`(OU·Hurst·Hawkes·RMT·엔트로피·Transfer Entropy), `stat_econometrics`(HMM·BOCPD·변동성·공적분·EVT·메타라벨링), `portfolio_opt`(HRP·BL·CVaR·켈리), `execution_tca`, `validation_lab`(CPCV·PBO·DSR·SPA·봉인 홀드아웃). 전부 결정론·엄격 인과(`f(x[:t])==f(x)[:t]` 테스트). 알파 팩토리(`alpha_factory.py`)는 가설→명세→룩어헤드 검사→관문→그림자→성적표→모의승격이며 실패 가설도 `data/research/hypotheses.json` 에 영구 보존한다. 상세: `docs/SYSTEM_ARCHITECTURE_V3.md`.

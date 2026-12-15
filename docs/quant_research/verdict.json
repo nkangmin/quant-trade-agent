@@ -1,0 +1,33 @@
+{
+  "verdict": "REJECTED",
+  "reason": "실데이터(top200, 2017-11~2026-11, 비용 후) 4개 가설 모두 gauntlet 기각(DSR·SPA 미달, 1개는 비용·홀드아웃도 실패). 5개 포트폴리오 중 QQQ(CAGR 17.8%, Sharpe 0.81)를 이긴 것 없음. 생존편향으로 실제는 더 불리할 수 있음. 모의 승격 없음. 알파 랩 v2(H0005~H0009: 포터블 알파·시장중립 롱숏·칼만 페어·메타라벨링·위험예산) 5개 가족도 실데이터·비용 후 gauntlet 전부 기각(0/5 통과, 증거 있는 PASS 없음). 모의 승격 없음.",
+  "ts": "2026-12-16",
+  "gates": {
+    "lineage": "HOLD",
+    "holdout": "HOLD",
+    "multitest": "HOLD",
+    "cost": "HOLD",
+    "repro": "UNVERIFIED",
+    "risk": "PASS"
+  },
+  "gate_notes": {
+    "lineage": "생존편향(상장폐지 종목 없음)·시총 없음. 인과 신호/체결 지연은 테스트로 확인했으나 PIT 데이터가 아니다. 알파 랩 v2 도 동일 데이터라 HOLD 유지.",
+    "holdout": "HoldoutGuard 가설당 1회 열람 기록(data/research/holdout_H1~H4.json). 다만 전체 구간 비교표를 개발 중 서술통계로 봤으므로 완전 봉인 아님. 알파 랩 v2 는 25% 홀드아웃을 가설당 1회(holdout_H0005~H0009.json) 열람했고 이전 H1~H4 와 같은 시장 구간을 공유한다.",
+    "multitest": "시행 173건 누적(알파 랩 v2 변종 32 추가), DSR·PBO·SPA 적용. Part A 5전략과 모수 선택 시행은 장부 밖이라 보정이 부족할 수 있음.",
+    "cost": "고정 왕복 0.3%, 0.5x~3x 행렬 산출. 호가·슬리피지·충격·용량은 없음.",
+    "repro": "동결 해시·독립 검증관 재실행 없음(같은 코드 재실행은 결정론이나 독립 재현이 아님).",
+    "risk": "연구 경로는 risk_calculator·주문·장부를 import/수정하지 않고 결정론 한도를 바꾸지 않는다."
+  },
+  "alpha_lab_v2": {
+    "result": "data/research/alpha_lab_v2_result.json",
+    "families_passed": [],
+    "families_tested": [
+      "H0005",
+      "H0006",
+      "H0007",
+      "H0008",
+      "H0009"
+    ],
+    "note": "통과 0/5. H0006 만 시장중립(상관 0.08)·홀드아웃 Sharpe 0.84 이나 DSR 0.08·PBO 0.77 로 기각"
+  }
+}

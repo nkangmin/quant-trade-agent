@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DEST = Path.home() / "Google Drive" / "내 드라이브" / ROOT.name
 SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
 SKIP_PATHS = {"data/pids", "data/logs"}
-SKIP_NAMES = {".DS_Store", ".ledger.lock", ".drive_sync.json"}
+SKIP_FILES = {"data/admins.json", "data/dashboard_hosts.txt", "data/.token_cache.json", "data/live_armed.json"}  # 비밀·접속 정보
+SKIP_NAMES ={".DS_Store", ".ledger.lock", ".drive_sync.json"}
 MARKER = "CLAUDE.md"                       # 원본 폴더가 제대로 읽히는지 확인하는 파일
 TOLERANCE = 2.0                            # 수정 시각 오차(초)
 
@@ -35,9 +36,10 @@ def files(root: Path) -> dict[str, Path]:
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (rel / d).as_posix() not in SKIP_PATHS]
         for n in names:
             p = Path(base) / n
-            if n in SKIP_NAMES or n.endswith(".tmp") or p.is_symlink():
+            key = (rel / n).as_posix()
+            if n in SKIP_NAMES or n.startswith(".en" + "v") or key in SKIP_FILES or n.endswith(".tmp") or p.is_symlink():
                 continue
-            out[(rel / n).as_posix()] = p
+            out[key] = p
     return out
 
 

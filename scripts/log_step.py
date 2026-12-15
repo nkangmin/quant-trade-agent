@@ -41,6 +41,14 @@ def say(agent: str, text: str, to: str | None = None, ch: str = "trade", path: P
     p = path or CHAT
     rows = _load(p)
     rec = {"ts": datetime.now().isoformat(timespec="seconds"), "agent": agent, "ch": ch, "to": to, "text": " ".join(text.split())[:MAXLEN]}
+    if path is None:                                  # 실제 대화방에만 실행 ID 를 붙인다 (시험용 경로 제외)
+        try:
+            import run_state
+            rid = run_state.load().get("run_id")
+            if rid:
+                rec["run_id"] = rid
+        except Exception:
+            pass
     rows.append(rec)
     save_json(p, rows[-KEEP:])
     return rec

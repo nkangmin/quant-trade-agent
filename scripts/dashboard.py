@@ -33,9 +33,11 @@ import insights  # noqa: E402
 import scheduler  # noqa: E402
 import mode_playbook  # noqa: E402
 import risk_policy  # noqa: E402
+import run_state  # noqa: E402
 import modes  # noqa: E402
 import trade_journal  # noqa: E402
 import org_chart  # noqa: E402
+import research_view  # noqa: E402
 import usage_board  # noqa: E402
 import web_control  # noqa: E402
 
@@ -243,10 +245,55 @@ def _rationale_items(rationale) -> list:
     return items
 
 
+def _anip_beliefs(d: dict) -> list:
+    """V3 ANIP Belief JSON(단일 또는 beliefs/symbols 묶음)에서 벨리프 dict 목록을 뽑는다."""
+    if not isinstance(d, dict):
+        return []
+    if "p_up" in d:
+        return [d]
+    out = []
+    for key in ("beliefs", "fused"):
+        v = d.get(key)
+        if isinstance(v, list):
+            out += [b for b in v if isinstance(b, dict) and "p_up" in b]
+        elif isinstance(v, dict) and "p_up" in v:
+            out.append(v)
+    return out[:6]
+
+
+def _anip_line(d: dict) -> str:
+    parts = []
+    for b in _anip_beliefs(d)[:3]:
+        s = f"{b.get('symbol') or d.get('symbol') or '-'} 상승확률 {num(b.get('p_up')):.2f}"
+        if b.get("expected_return_bps") is not None:
+            s += f", 기대 {num(b.get('expected_return_bps')):+.0f}bps"
+        if b.get("jsd") is not None:
+            s += f", JSD {num(b.get('jsd')):.2f}"
+        if b.get("model_family"):
+            s += f" [{clip(b.get('model_family'), 20)}]"
+        if b.get("falsification_trigger"):
+            s += f" 무효화: {clip(b.get('falsification_trigger'), 80)}"
+        parts.append(s)
+    return " / ".join(parts)
+
+
+def _anip_chips(d: dict) -> list:
+    return [{"t": str(b.get("symbol") or d.get("symbol") or "-")[:12], "v": f"p{num(b.get('p_up')):.2f}",
+             "tone": "up" if num(b.get("p_up")) > 0.55 else "down" if num(b.get("p_up")) < 0.45 else "flat"}
+            for b in _anip_beliefs(d)[:4]]
+
+
 def _trade_message(step: str, d: dict) -> dict | None:
     if not isinstance(d, dict):
         return None
     ch = "trade"
+    if step in ("05", "06", "07", "08", "09", "10") and _anip_beliefs(d):
+        legacy = {"05": ("bull_case", "top_picks"), "06": ("bear_case", "avoid")}.get(step, ("votes",))
+        if not any(d.get(k) for k in legacy):
+            who = {"05": "낙관 측 의견", "06": "반대 측 의견", "07": "안전마진 기준", "08": "거시 사이클 기준",
+                   "09": "성장 지속성 기준", "10": "역발상 기준"}[step]
+            extra = {"reply_to": "05"} if step == "06" else {"kind": "vote"} if step in ("07", "08", "09", "10") else {}
+            return _msg(step, ch, f"{who}: {_anip_line(d)}", chips=_anip_chips(d), **extra)
     if step == "01":
         return _msg("01", ch, f"펀더멘털 점수 상위 종목입니다. {d.get('reason', '')}", chips=_chips_scores(d.get("scores"), 3))
     if step == "02":
@@ -406,7 +453,25 @@ def build_chat(debate: dict | None, market: dict | None) -> tuple[list, dict]:
         "done": done_trade, "dev_done": done_dev,
         "data_source": trade.get("data_source"),
     }
+    run = run_state.view(DATA / "run_state.json")
+    if run:                                    # 단일 실행 상태가 있으면 날짜 비교 대신 이것을 따른다
+        cycle["run"] = _run_summary(run)
+        cycle["running"] = run["alive"]
+        cycle["next_agent"] = run["active"][0] if run["active"] else None
+        cycle["complete"] = run["status"] == "completed"
+        cycle["done"] = [k for k, v in run["agents"].items() if v.get("state") in ("COMPLETED", "VETOED")]
     return msgs_sorted, cycle
+
+
+def _run_summary(run: dict) -> dict:
+    """화면에 보낼 실행 요약. 에이전트는 실제로 기록된 것만 담는다."""
+    ag = [{"id": k, "state": v.get("state"), "role": clip(v.get("role"), 40), "since": num(v.get("since"))}
+          for k, v in sorted((run.get("agents") or {}).items())]
+    return {"run_id": run.get("run_id"), "run_type": run.get("run_type"), "mode": run.get("mode"), "symbol": run.get("symbol"),
+            "status": run.get("status"), "stage": clip(run.get("stage"), 80), "last_ok_stage": clip(run.get("last_ok_stage"), 80),
+            "started": num(run.get("started")), "updated": num(run.get("updated")), "finished": num(run.get("finished")),
+            "market_time": clip(run.get("market_time"), 60), "last_error": run.get("last_error"), "recovery": run.get("recovery"),
+            "active": run.get("active"), "counts": run.get("counts"), "agents": ag, "wall": datetime.now().isoformat(timespec="seconds")}
 
 
 # ---------------------------------------------------------------- 스냅샷
@@ -467,6 +532,23 @@ def valid_symbol(s) -> str | None:
 
 def active_state(view: str):
     return read_json("state_live" if view == "live" else "state_paper") or {}
+
+
+def build_futures(view: str) -> dict:
+    """선물 모의 장부(보유·위험·증거금). 읽기 전용이며 실전 장부에는 선물이 없다."""
+    import futures_book
+    st = active_state(view)
+    d = futures_book.status(st) if st else {"equity": 0, "unrealized": 0, "positions": 0, "margin_used_pct": None,
+                                            "flatten_needed": False, "open_stop_loss_usd": 0}
+    prices = st.get("futures_prices", {}) if st else {}
+    rows = []
+    for f in (st.get("futures") or []) if st else []:
+        mult = futures_book.fr.CONTRACTS[f["symbol"]]["mult"]
+        px = float(prices.get(f["symbol"], f["entry"]))
+        sg = 1 if f["side"] == "BUY" else -1
+        rows.append({**f, "last": px, "pnl": round((px - f["entry"]) * sg * f["qty"] * mult, 2)})
+    return {**d, "rows": rows, "paper_only": True,
+            "note": "모의 전용 · 증거금·수수료는 가정값 · 시세는 지연될 수 있고 호가는 없음"}
 
 
 def traded_symbols(view: str) -> list[str]:
@@ -645,7 +727,7 @@ def build_book(symbol: str) -> dict | None:
     b = _read_path(DATA / "orderbook" / f"{sym}.json") or {"symbol": sym, "asks": [], "bids": [], "spread": None, "ts": None}
     q = _read_path(DATA / "toss" / f"{sym}.quote.json") or {}
     b["trades"] = (q.get("trades") or [])[:30]
-    b["note"] = "과거 시점 재현 중: 지난 호가는 제공되지 않습니다." if (DATA / "replay_active.json").exists() else None
+    b["note"] = b.get("note") if b.get("estimated") else "과거 시점 재현 중: 지난 호가는 제공되지 않습니다." if (DATA / "replay_active.json").exists() else None
     b["quote"] = build_quote(sym)
     return b
 
@@ -715,11 +797,11 @@ def build_talk() -> list:
     for r in rows[-200:]:
         if isinstance(r, dict) and str(r.get("agent", "")).zfill(2) in AGENT_BY_ID and r.get("ch") in ("trade", "dev"):
             out.append({"agent": str(r["agent"]).zfill(2), "channel": r["ch"], "text": clip(r.get("text"), 400),
-                        "to": r.get("to"), "ts": r.get("ts"), "kind": "talk"})
+                        "to": r.get("to"), "ts": r.get("ts"), "run_id": r.get("run_id"), "kind": "talk"})
     return out
 
 
-EXTRA_VERSION_FILES = ["sim_state.json", "auto_start.json", "replay_active.json", "mode.json", "run_status.json", "chat_log.json", "news_digest.md", "focus.json", "universe_dynamic.json", "work_log.json"]
+EXTRA_VERSION_FILES = ["sim_state.json", "auto_start.json", "replay_active.json", "mode.json", "run_status.json", "run_state.json", "chat_log.json", "news_digest.md", "focus.json", "universe_dynamic.json", "work_log.json"]
 
 
 def read_usage() -> dict:
@@ -781,6 +863,93 @@ def host_allowed(host_header: str | None, port: int) -> bool:
     return h in allowed_hosts(port) or (":" not in h and h in {x.split(":")[0] for x in allowed_hosts(port) if not x.startswith(("127.", "localhost", "[::1]"))})
 
 
+# ---------------------------------------------------------------- V3 텔레메트리 / 리포트 (읽기 전용)
+SECRET_KEY_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
+REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,100}\.(md|html|xlsx)$")
+REPORT_TYPES = {
+    ".md": "text/plain; charset=utf-8",
+    ".html": "text/plain; charset=utf-8",   # HTML 은 실행되지 않게 평문으로만 내준다
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+MAX_REPORT_BYTES = 2_000_000
+
+
+def scrub_secrets(obj, depth=0):
+    """KEY/TOKEN/SECRET/PASSWORD 가 이름에 들어간 필드를 재귀적으로 제거한다."""
+    if depth > 12:
+        return None
+    if isinstance(obj, dict):
+        return {k: scrub_secrets(v, depth + 1) for k, v in obj.items() if not SECRET_KEY_RE.search(str(k))}
+    if isinstance(obj, list):
+        return [scrub_secrets(v, depth + 1) for v in obj]
+    return obj
+
+
+def _read_json_file(path: Path):
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def build_telemetry() -> dict:
+    bus = _read_json_file(DATA / "anip_bus" / "latest.json")
+    tel = _read_json_file(DATA / "telemetry.json")
+    hyp = _read_json_file(DATA / "research" / "hypotheses.json")
+    bus = bus if isinstance(bus, dict) else {}
+    tel = tel if isinstance(tel, dict) else {}
+    if isinstance(hyp, dict):
+        hyp = hyp.get("hypotheses") or hyp.get("items") or []
+    hyp = [h for h in hyp if isinstance(h, dict)] if isinstance(hyp, list) else []
+    by_status: dict = {}
+    for h in hyp:
+        st = str(h.get("status") or "unknown")
+        by_status[st] = by_status.get(st, 0) + 1
+    rejected = [{"id": str(h.get("id", ""))[:40], "statement": clip(h.get("statement", ""), 120),
+                 "reason": clip(h.get("reason", ""), 160), "stage": str(h.get("stage", ""))[:30]}
+                for h in hyp if str(h.get("status", "")).lower() in ("rejected", "reject", "fail", "failed")][-30:]
+    out = {
+        "anip": {"ts": bus.get("ts"), "symbols": bus.get("symbols") if isinstance(bus.get("symbols"), dict) else {}},
+        "telemetry": tel,
+        "hypotheses": {"total": len(hyp), "by_status": by_status, "rejected": rejected},
+    }
+    ub = _read_path(DATA / "usage_board.json")
+    ub = ub if isinstance(ub, dict) else {}
+    out["usage_board"] = {"ts": ub.get("ts"), "llm_families": ub.get("llm_families") if isinstance(ub.get("llm_families"), (dict, list)) else {},
+                          "tools": read_usage()["tools"] if ub else []}
+    return scrub_secrets(out)
+
+
+def list_reports() -> list:
+    d = DATA / "reports"
+    rows = []
+    try:
+        entries = sorted(d.iterdir(), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return rows
+    for p in entries:
+        if not REPORT_NAME_RE.match(p.name) or p.is_symlink() or not p.is_file():
+            continue
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        kind = "daily" if "daily" in p.name else "weekly" if "weekly" in p.name else "monthly" if "monthly" in p.name else "other"
+        rows.append({"name": p.name, "size": size, "ext": p.suffix[1:], "kind": kind})
+    return rows[:200]
+
+
+def resolve_report(name) -> Path | None:
+    """허용 목록(list_reports)에 있는 파일 이름만 경로로 바꾼다. 경로 문자·순회는 거부."""
+    if not isinstance(name, str) or not REPORT_NAME_RE.match(name):
+        return None
+    if name not in {r["name"] for r in list_reports()}:
+        return None
+    return DATA / "reports" / name
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "SwarmObservatory/2.0"
     protocol_version = "HTTP/1.1"
@@ -817,9 +986,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _user(self) -> str | None:
         srv = self.server
-        if not getattr(srv, "auth_required", True):
+        host = (self.headers.get("Host") or "").strip().lower().rsplit(":", 1)[0]
+        if not getattr(srv, "auth_required", True) and not self._proxied() and host in ("127.0.0.1", "localhost", "[::1]"):
             return "dev"
         return srv.sessions.get(self._token())
+
+    def _proxied(self) -> bool:
+        # 로그인 생략은 이 맥에서 직접 연 요청에만 허용. 프록시(테일스케일 등)를 거친 요청은 항상 로그인.
+        return any(self.headers.get(h) for h in ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login"))
 
     def _cookie(self, value: str, max_age: int) -> dict:
         secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
@@ -900,6 +1074,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/org":
             usage_board.refresh_if_stale()
             return self._json(200, org_chart.build(AGENTS, DATA), head_only=head_only)
+        if path == "/api/research":
+            return self._json(200, research_view.build(ROOT), head_only=head_only)
         if path == "/api/system":
             out = insights.system(DATA)
             auto = scheduler.config()
@@ -912,6 +1088,29 @@ class Handler(BaseHTTPRequestHandler):
             body = trade_journal.build_xlsx(date, active_state(view) or {"cash_usd": 0, "positions": {}})
             return self._send(200, body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                               {"Content-Disposition": f'attachment; filename="trade_journal_{date}.xlsx"'}, head_only=head_only)
+        if path == "/api/futures":
+            return self._json(200, build_futures(view), head_only=head_only)
+        if path == "/api/telemetry":
+            return self._json(200, build_telemetry(), head_only=head_only)
+        if path == "/api/reports":
+            return self._json(200, {"reports": list_reports()}, head_only=head_only)
+        if path == "/api/report":
+            from urllib.parse import unquote
+            rp = resolve_report(unquote(q.get("name", "")))
+            if rp is None:
+                return self._json(404, {"error": "not_found"}, head_only=head_only)
+            try:
+                if rp.stat().st_size > MAX_REPORT_BYTES:
+                    return self._json(413, {"error": "too_large"}, head_only=head_only)
+                body = rp.read_bytes()
+            except OSError:
+                return self._json(404, {"error": "not_found"}, head_only=head_only)
+            extra = {"Content-Security-Policy": "default-src 'none'; sandbox", "X-Content-Type-Options": "nosniff"}
+            if rp.suffix == ".xlsx":
+                extra["Content-Disposition"] = f'attachment; filename="{rp.name}"'
+            elif q.get("download") == "1":
+                extra["Content-Disposition"] = f'attachment; filename="{rp.name}"'
+            return self._send(200, body, REPORT_TYPES[rp.suffix], extra, head_only=head_only)
         if path == "/api/job":
             return self._json(200, web_control.job_status(), head_only=head_only)
         return self._json(404, {"error": "not_found"}, head_only=head_only)
@@ -997,10 +1196,11 @@ def make_server(port: int = DEFAULT_PORT, auth_required: bool = True, admins_pat
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="스웜 관측소 v2 (관리자 전용 관측 대시보드)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--no-login", action="store_true", help="이 맥에서 직접 연 접속은 로그인 생략 (프록시·원격은 계속 로그인)")
     ap.add_argument("--open", action="store_true", help="브라우저 자동 열기")
     args = ap.parse_args(argv)
     try:
-        server = make_server(args.port)
+        server = make_server(args.port, auth_required=not args.no_login)
     except OSError as e:
         print(f"포트 {args.port} 를 열 수 없습니다: {e}\n다른 포트로 실행하세요: python scripts/dashboard.py --port 8502")
         return 1

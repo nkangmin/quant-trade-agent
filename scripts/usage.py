@@ -112,3 +112,41 @@ if __name__ == "__main__":
     for name, x in w.items():
         print(f"{WINDOW_KO.get(name, name)}: {x['utilization']:.0%} 사용, {remaining_text(x['resetsAt'] - time.time())} 뒤 초기화 ({when_kst(x['resetsAt'])})")
     print("자동 세션:", "마무리해야 함" if blocked(w) else "진행 가능")
+
+
+# ── 모델 가족(Claude·Gemini)별 호출·쿼터·폴백 기록 ──────────────────────────
+COOLDOWN = {"quota": 3600, "timeout": 120, "auth": 86400, "error": 60, "no_key": 3600}
+
+
+def family_file() -> Path:
+    return DATA / "llm_usage.json"
+
+
+def record_call(family: str, model: str, ok: bool, kind: str = "", fallback_from: str = "", now: float | None = None) -> None:
+    """호출 결과를 data/llm_usage.json 에 쌓는다. 실패하면 종류별로 쿨다운을 건다. 비밀은 기록하지 않는다."""
+    now = now or time.time()
+    j = load_json(family_file(), {}) or {}
+    f = j.setdefault(family, {"calls": 0, "ok": 0, "fail": 0, "quota_hits": 0, "timeouts": 0, "fallbacks_in": 0, "cooldown_until": 0, "by_model": {}})
+    f["calls"] += 1
+    f["by_model"][model] = f["by_model"].get(model, 0) + 1
+    if ok:
+        f["ok"] += 1
+    else:
+        f["fail"] += 1
+        f["quota_hits"] += kind == "quota"
+        f["timeouts"] += kind == "timeout"
+        f["cooldown_until"] = max(f.get("cooldown_until", 0), now + COOLDOWN.get(kind, 60))
+        f["last_error"] = kind
+    if fallback_from:
+        f["fallbacks_in"] += 1
+    f["ts"] = now
+    save_json(family_file(), j)
+
+
+def family_available(family: str, now: float | None = None) -> bool:
+    j = load_json(family_file(), {}) or {}
+    return (now or time.time()) >= float((j.get(family) or {}).get("cooldown_until", 0))
+
+
+def family_summary() -> dict:
+    return load_json(family_file(), {}) or {}

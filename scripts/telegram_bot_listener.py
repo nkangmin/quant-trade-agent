@@ -12,6 +12,7 @@ PAPER_TRADING=True 이면 가상 장부에서 청산하고, False 이면 토스�
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -265,7 +266,7 @@ def run_listener() -> None:
                 for alert in check_stop_losses():
                     reply(alert)
         except Exception as e:
-            print("listener error:", e, file=sys.stderr)
+            print("listener error:", re.sub(r"bot\d+:[\w-]+", "bot<redacted>", str(e)), file=sys.stderr)
             time.sleep(5)
 
 

@@ -219,6 +219,13 @@ def collect(tools=TOOLS, now: float | None = None, versions=claude_versions) -> 
             out.append({"key": key, "name": name, "note": note, "ok": False, "windows": last.get("windows", []), "ts": last.get("ts")})
     result = {"ts": now or time.time(), "tools": out, "codex_model": _codex_model or saved.get("codex_model"),
               "claude_models": models, "models_ts": checked}
+    try:
+        import usage
+        fam = usage.family_summary()
+        if isinstance(fam, dict) and fam:
+            result["llm_families"] = fam
+    except Exception:       # noqa: BLE001  가족별 요약 실패는 보드를 막지 않는다
+        pass
     save_json(board(), result)
     return result
 

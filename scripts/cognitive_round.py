@@ -1,0 +1,384 @@
+"""V3 인지 라운드: quant_core 사전확률 + Claude ANIP + Gemini ANIP → 반증 → 융합 → ANIP 버스 → data/anip_brief.json.
+
+LLM 은 크기를 줄이는 정보만 낸다(한도·VETO 는 risk_calculator). 모든 LLM 호출은 llm_router 를 지나고 callers 로 주입할 수 있다.
+CLI: python scripts/cognitive_round.py [--symbols A,B] [--no-llm]
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import anip  # noqa: E402
+import anip_bus  # noqa: E402
+import belief_fusion  # noqa: E402
+import common  # noqa: E402
+import gemini_client  # noqa: E402
+import llm_router  # noqa: E402
+import model_calibration  # noqa: E402
+from quant_core import physics_econophysics as phys  # noqa: E402
+from quant_core import stat_econometrics as stat  # noqa: E402
+
+MIN_BARS = 60            # 이보다 봉이 적으면 사전확률은 거의 무정보(불확실성 크게)
+HORIZON = 5              # 일봉 5개
+EXPECTED = ("claude", "gemini")
+UNCONFIGURED_SHRINK = 0.80   # Gemini 키 미설정(단일 가족) 시 크기 완만 축소
+_UNIFORM = {"BULL": 0.25, "SIDEWAYS": 0.25, "VOLATILE": 0.25, "CRASH": 0.25}
+
+
+# ── 차트 읽기 ───────────────────────────────────────────────────────────────
+def load_chart(symbol: str, charts=None) -> np.ndarray:
+    """일봉 [ts,o,h,l,c,v] 배열. charts 는 {SYM: 문서} dict, 폴더 경로, 또는 None(data/charts). 없으면 빈 배열."""
+    sym = str(symbol).upper()
+    doc = None
+    if isinstance(charts, dict):
+        doc = charts.get(sym)
+    else:
+        base = Path(charts) if charts else common.DATA / "charts"
+        doc = common.load_json(base / f"{sym}.json", None)
+    rows = (doc or {}).get("daily") if isinstance(doc, dict) else doc
+    try:
+        a = np.asarray([r[:6] for r in rows or [] if len(r) >= 5 and min(r[1:5]) > 0], dtype=float)
+    except (TypeError, ValueError):
+        return np.empty((0, 6))
+    return a if a.ndim == 2 and a.shape[1] >= 5 else np.empty((0, 6))
+
+
+def _safe(fn, default):
+    try:
+        v = fn()
+        return default if v is None or (isinstance(v, float) and not math.isfinite(v)) else v
+    except Exception:        # noqa: BLE001  한 모델이 수치적으로 실패해도 나머지로 간다
+        return default
+
+
+# ── 1. quant_core 사전확률 ──────────────────────────────────────────────────
+def _prior(symbol: str, charts=None, market: dict | None = None) -> tuple[dict, dict]:
+    """(ANIP Belief, 특징 dict). 특징은 반증용 결정론 스트레스에도 쓰인다."""
+    sym = str(symbol).upper()
+    market = market or {}
+    a = load_chart(sym, charts)
+    q = load_chart("QQQ", charts)
+    n = len(a)
+    feats: dict = {"bars": n}
+    if n < MIN_BARS:
+        std = 300.0
+        if n >= 5:
+            rr = np.diff(np.log(a[:, 4]))
+            std = max(50.0, float(rr.std()) * 1e4 * math.sqrt(HORIZON)) if len(rr) > 1 else 300.0
+        h = hashlib.sha1(f"{sym}:{n}:insufficient".encode()).hexdigest()[:10]
+        belief = anip.make_belief(
+            agent_id="Q-prior", model_family="quant_core", model_id="quant_core:v1", symbol=sym, horizon_bars=HORIZON,
+            expected_return_bps=0.0, return_std_bps=std, tail_left_5pct_bps=-1.65 * std, p_up=0.5, epistemic_uncertainty=0.95,
+            regime_posterior=dict(_UNIFORM), signal_lineage=[f"feat:{h}", f"bars:{sym}:{n}"],
+            falsification_trigger=f"봉 {MIN_BARS}개 이상 확보 전에는 {sym} 사전확률을 쓰지 않음(bars<{MIN_BARS})")
+        return belief, feats
+
+    o, hi, lo, c = a[:, 1], a[:, 2], a[:, 3], a[:, 4]
+    lp = np.log(c)
+    r = np.diff(lp)
+    sd = float(r.std()) or 1e-4
+
+    post = _safe(lambda: stat.regime_posterior_4(r), dict(_UNIFORM))
+    post = {k: max(0.0, float(post.get(k, 0.0))) for k in anip.REGIMES}
+    tot = sum(post.values()) or 1.0
+    post = {k: v / tot for k, v in post.items()}
+    cp = float(_safe(lambda: stat.bocpd(r)[-1], 0.0))
+
+    yz = _safe(lambda: stat.yang_zhang(o, hi, lo, c), np.array([sd]))
+    yz = np.asarray(yz, float)
+    yz = yz[np.isfinite(yz)]
+    sig_d = float(yz[-1]) if len(yz) else sd
+    if len(yz) >= 40:
+        rv = yz ** 2
+        fc = _safe(lambda: stat.har_rv_forecast(stat.har_rv_fit(rv), rv), None)
+        if fc is not None and fc > 0:
+            sig_d = math.sqrt(fc)
+    sig_d = max(sig_d, 1e-4)
+
+    def _evt():
+        m = stat.evt_var_es(-r, 0.95, 0.9)
+        return float(m["var"]) if np.isfinite(m["var"]) and m["var"] > 0 else None
+    var95 = _safe(_evt, None)
+    if var95 is None:
+        var95 = max(float(-np.percentile(r, 5)), 1.0 * sig_d)
+
+    s_arr = _safe(lambda: phys.ou_sscore(lp, window=60), np.array([0.0]))
+    s_last = float(np.asarray(s_arr, float)[-1]) if np.isfinite(np.asarray(s_arr, float)[-1]) else 0.0
+    ou = _safe(lambda: phys.ou_fit_mle(lp[-120:]), {})
+    hl = float(ou.get("half_life", float("inf"))) if isinstance(ou, dict) else float("inf")
+    hurst = float(_safe(lambda: phys.dfa_hurst(r), 0.5))
+    ev = (np.abs(r) > 1.5 * sd).astype(float)
+    branching = float(_safe(lambda: phys.hawkes_fit(ev)["branching"], 0.0))
+    vel = float(_safe(lambda: phys.kalman_trend(lp, q=1e-5, r=sd ** 2)[-1, 1], 0.0))
+    pe = float(_safe(lambda: phys.permutation_entropy(r), 1.0))
+    te = 0.0
+    corr = 0.0
+    if len(q) >= MIN_BARS:
+        rq = np.diff(np.log(q[:, 4]))
+        m = min(len(rq), len(r))
+        te = float(_safe(lambda: phys.transfer_entropy(rq[-m:], r[-m:]), 0.0))
+        corr = float(_safe(lambda: np.corrcoef(rq[-m:], r[-m:])[0, 1], 0.0))
+
+    # 결정론 신호: 추세(칼만 속도, Hurst 가 높을수록 신뢰) − 평균회귀(반감기가 짧을 때만)
+    mom = float(np.clip(vel / sig_d, -1, 1)) * (1.0 if hurst > 0.55 else 0.5)
+    mr = -float(np.clip(s_last / 2.5, -1, 1)) if math.isfinite(hl) and 0 < hl <= 30 else 0.0
+    edge = 0.5 * mom + 0.4 * mr
+    mu = edge * sig_d * math.sqrt(HORIZON) * 1e4 * 0.5
+    std = sig_d * math.sqrt(HORIZON) * 1e4
+    p_up = float(np.clip(0.5 + 0.12 * math.tanh(edge * 2), 0.38, 0.62))
+    u = float(np.clip(0.30 + 0.30 * pe + 0.20 * cp + (0.10 if float(market.get("vix", 0) or 0) > 30 else 0.0) + (0.05 if n < 120 else 0.0), 0.2, 0.9))
+
+    feats.update({"s_score": s_last, "half_life": hl, "hurst": hurst, "branching": branching, "vel": vel, "perm_entropy": pe,
+                  "te_qqq": te, "corr_qqq": corr, "bocpd": cp, "sigma_d": sig_d, "var95": var95, "p_up": p_up})
+    fh = hashlib.sha1(json.dumps({k: round(v, 5) if isinstance(v, float) else v for k, v in feats.items()}, sort_keys=True).encode()).hexdigest()[:10]
+    stop = float(c[-1]) * math.exp(-1.5 * sig_d)
+    belief = anip.make_belief(
+        agent_id="Q-prior", model_family="quant_core", model_id="quant_core:v1", symbol=sym, horizon_bars=HORIZON,
+        expected_return_bps=mu, return_std_bps=std, tail_left_5pct_bps=-max(var95 * math.sqrt(HORIZON) * 1e4, 1.0), p_up=p_up,
+        epistemic_uncertainty=u, regime_posterior=post,
+        signal_lineage=[f"feat:{fh}", f"ou_s:{sym}:{s_last:.2f}", f"hl:{hl:.1f}" if math.isfinite(hl) else "hl:inf", f"hurst:{hurst:.2f}",
+                        f"hawkes_br:{branching:.2f}", f"kalman_v:{vel:.5f}", f"perm_ent:{pe:.2f}", f"te_qqq:{te:.3f}", f"bocpd:{cp:.2f}"],
+        falsification_trigger=f"{sym} 종가<{stop:.2f}(-1.5σ일) 또는 |OU s-score|<0.3 또는 BOCPD 변화확률>0.5")
+    return belief, feats
+
+
+def quant_prior(symbol: str, charts=None, market: dict | None = None) -> dict:
+    """data/charts/<SYM>.json 과 QQQ 일봉으로 quant_core 믿음(model_family='quant_core')을 만든다. 봉 부족이면 불확실성 0.95."""
+    return _prior(symbol, charts, market)[0]
+
+
+# ── LLM 믿음 ────────────────────────────────────────────────────────────────
+_SCHEMA = ('{"agent_id","model_family","model_id","symbol","horizon_bars","expected_return_bps","return_std_bps",'
+           '"tail_left_5pct_bps"(<=0),"p_up","epistemic_uncertainty","regime_posterior":{"BULL","SIDEWAYS","VOLATILE","CRASH"}(합1),'
+           '"signal_lineage":[...],"falsification_trigger":"검증 가능한 한 줄"}')
+
+
+def _summary(b: dict) -> str:
+    return (f"p_up={b['p_up']:.3f} mu={b['expected_return_bps']:.1f}bps sd={b['return_std_bps']:.1f}bps u={b['epistemic_uncertainty']:.2f} "
+            f"regime={ {k: round(v, 2) for k, v in b['regime_posterior'].items()} }")
+
+
+def _debate_beliefs(symbol: str, path=None) -> list[dict]:
+    """debate_log.json 의 단계 JSON 에서 Claude ANIP 믿음을 찾는다('anip' 가 dict|list, 또는 'beliefs' 배열)."""
+    d = common.load_json(Path(path) if path else common.DATA / "debate_log.json", {}) or {}
+    steps = ((d.get("trade_mode") or {}).get("steps") or {}) if isinstance(d, dict) else {}
+    out = []
+    for obj in steps.values():
+        if not isinstance(obj, dict):
+            continue
+        cand = obj.get("anip", obj.get("beliefs"))
+        for x in (cand if isinstance(cand, list) else [cand]):
+            if isinstance(x, dict) and str(x.get("symbol", "")).upper() == symbol and x.get("model_family") == "claude":
+                try:
+                    out.append(anip.validate_belief(x))
+                except anip.AnipError:
+                    pass
+    return out
+
+
+def _llm_belief(task: str, prompt: str, callers, symbol: str, route=None) -> tuple[dict | None, str | None]:
+    """라우터로 질의해 ANIP 믿음 하나를 얻는다. 실패하면 (None, 사유). 응답의 가족을 실제 호출 가족으로 덮어쓴다."""
+    res = (route or llm_router.route)(task, prompt, callers)
+    if not res.get("ok"):
+        return None, "llm_unavailable"
+    try:
+        raw = json.loads(re.search(r"\{.*\}", res["text"], re.S).group(0))
+        raw["model_family"] = res["family"]
+        raw["symbol"] = symbol
+        raw.setdefault("agent_id", f"{res['family']}-{task}")
+        raw.setdefault("model_id", f"{res['family']}:{res['tier']}")
+        return anip.validate_belief(raw), None
+    except (AttributeError, ValueError, TypeError, anip.AnipError) as e:
+        return None, f"parse:{type(e).__name__}"
+
+
+def gemini_down_in_pre(pre_file, sym: str) -> bool:
+    """pre 단계가 이 종목에 대해 이미 Gemini 를 시도해 실패했는가(빈 목록이 기록됨). 같은 라운드에서 재호출하지 않는다."""
+    d = common.load_json(pre_file, {}) or {}
+    return sym in d and not d[sym]
+
+
+def _news_text(symbol: str, market: dict, news) -> str:
+    raw = news
+    if raw is None:
+        raw = market.get("news") if isinstance(market.get("news"), str) else ""
+        if not raw:
+            try:
+                lines = (common.DATA / "news_digest.md").read_text(encoding="utf-8").splitlines()
+                raw = "\n".join(ln for ln in lines if symbol in ln.upper())[:3000]
+            except OSError:
+                raw = ""
+    return llm_router.sanitize_untrusted(raw, 3000)
+
+
+def _stress_attacker(callers, route=None):
+    def attack(fused: dict, family: str) -> dict:
+        prompt = (f"반대 모델 가족({family}) 반증가로서 {fused.get('symbol')} 롱 믿음을 공격하라. 융합 p_up={fused.get('p_up'):.3f}, "
+                  f"mu={fused.get('expected_return_bps'):.1f}bps. JSON 하나만: "
+                  '{"penalties":{"regime_fragility":0~1,"tail_correlation":0~1,"liquidity_cliff":0~1,"factor_crowding":0~1,"hidden_event":0~1},'
+                  '"veto_request":false,"evidence_ids":[]}. 설명 문장 금지.')
+        task = "red_team_gemini" if family == "gemini" else "red_team_claude"     # 반대 가족이 공격한다
+        res = (route or llm_router.route)(task, prompt, callers)
+        if not res.get("ok"):
+            raise RuntimeError("attacker unavailable")
+        t = json.loads(re.search(r"\{.*\}", res["text"], re.S).group(0))
+        t["attacker_family"] = res["family"]
+        t["target_family"] = "gemini" if res["family"] == "claude" else "claude"
+        return t
+    return attack
+
+
+# ── 2. 종목 한 개 ───────────────────────────────────────────────────────────
+def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: dict | None = None, router=None, news=None,
+               debate_path=None, publish: bool = True, bus_path=None, use_llm: bool = True, calibration: dict | None = None,
+               phase: str = "full", pre_path=None) -> dict:
+    """한 종목의 인지 라운드. router 는 llm_router.route 대체(테스트 주입). 재질의는 정확히 최대 1회.
+    phase: full(기본) | pre(사전확률+Gemini 만, Claude 호출 0, 버스 미발행) | fuse(debate_log 의 Claude 믿음 + pre 캐시의 Gemini 믿음 융합)."""
+    sym = str(symbol).upper()
+    market = market or {}
+    prior, feats = _prior(sym, charts, market)
+    beliefs = [prior]
+    notes: list[str] = []
+    if phase == "pre":
+        publish = False
+    pre_file = Path(pre_path) if pre_path else common.DATA / "anip_pre.json"
+    if use_llm:
+        base = _summary(prior)
+        cl = [] if phase == "pre" else _debate_beliefs(sym, debate_path)
+        if not cl and phase == "full":
+            b, why = _llm_belief("arbitrate", f"{sym} 롱 믿음을 ANIP JSON 하나로만 낸다(model_family=claude). 사전확률: {base}. 스키마: {_SCHEMA}",
+                                 callers, sym, router)
+            cl = [b] if b else []
+            if why:
+                notes.append(f"claude:{why}")
+        beliefs += cl
+        ctx = _news_text(sym, market, news)
+        task = "corpus_macro" if len(ctx) > 2000 else "event_parse"
+        g, why = None, None
+        if phase == "fuse":          # pre 단계에서 받은 Gemini 믿음을 재사용한다(중복 호출 없음)
+            for x in ((common.load_json(pre_file, {}) or {}).get(sym) or []):
+                try:
+                    g = anip.validate_belief(x)
+                except anip.AnipError:
+                    g = None
+        if g is None and not (phase == "fuse" and gemini_down_in_pre(pre_file, sym)):
+            g, why = _llm_belief(task, f"{sym} 뉴스·거시를 ANIP JSON 하나로만 낸다(model_family=gemini). 사전확률: {base}. 스키마: {_SCHEMA}\n{ctx}",
+                                 callers, sym, router)
+        if phase == "pre":
+            try:
+                doc = common.load_json(pre_file, {}) or {}
+                doc[sym] = [g] if g else []
+                common.save_json(pre_file, doc)
+            except Exception:      # noqa: BLE001
+                pass
+        if g:
+            beliefs.append(g)
+        elif why:
+            notes.append(f"gemini:{why}")
+    cal = calibration if calibration is not None else model_calibration.weights(anip.FAMILIES)
+    unconfigured = bool(use_llm) and not gemini_client.available()      # 키 미설정 ≠ 런타임 실패
+    expected = tuple(llm_router.fusion_expected_families()) or ("claude",) if unconfigured else EXPECTED
+    fused = belief_fusion.fuse(beliefs, calibration=cal, expected_families=expected)
+    if unconfigured:
+        notes.append("gemini:unconfigured")
+    escalated = None
+    if fused.get("ok") and fused.get("need_more_data") and use_llm and phase != "pre":      # JSD>0.35: 정확히 1회만 재질의
+        ctx = _news_text(sym, market, news)
+        extra, why = _llm_belief("event_parse", f"{sym}: 모델 가족 간 불일치(JSD={fused.get('jsd')}). 추가 사실로 ANIP JSON 하나만. 스키마: {_SCHEMA}\n{ctx}",
+                                 callers, sym, router)
+        escalated = {"reason": f"jsd={fused.get('jsd')}>{belief_fusion.JSD_FLAG}", "ok": bool(extra), "why": why}
+        if extra:
+            beliefs.append(extra)
+            fused = belief_fusion.fuse(beliefs, calibration=cal, expected_families=expected)
+        try:
+            import log_step
+            log_step.stage(f"{sym}: 모델 불일치 에스컬레이션 1회 ({'성공' if extra else '실패'})")
+        except Exception:     # noqa: BLE001
+            pass
+    if not fused.get("ok"):
+        return {"symbol": sym, "ok": False, "fused": fused, "beliefs": beliefs, "stress": [], "stress_multiplier": 0.0, "kelly": 0.0,
+                "escalated": escalated, "notes": notes, "published": False}
+    if unconfigured:          # 단일 가족 의견: 완만하게만 축소(줄이기만 한다)
+        fused["size_multiplier"] = round(fused.get("size_multiplier", 0.0) * UNCONFIGURED_SHRINK, 5)
+        fused["gemini_unconfigured"] = True
+    attacker = _stress_attacker(callers, router) if use_llm and phase != "pre" else None
+    stress_feats = {"tail_corr": max(0.0, (feats.get("corr_qqq", 0.0) - 0.6) / 0.4) * 0.5, "event_risk": min(1.0, feats.get("branching", 0.0) * 0.5)}
+    stress = belief_fusion.falsify(fused, attacker, stress_feats)
+    stm = belief_fusion.stress_multiplier(stress)
+    kelly = belief_fusion.kelly_fraction(fused, stm)
+    fused["ts_utc"] = anip.now_utc()
+    if publish:
+        anip_bus.publish(sym, beliefs, fused, stress, bus_path)
+    return {"symbol": sym, "ok": True, "fused": fused, "beliefs": beliefs, "stress": stress, "stress_multiplier": round(stm, 5),
+            "kelly": round(kelly, 5), "escalated": escalated, "notes": notes, "published": bool(publish)}
+
+
+# ── 3. 여러 종목 + 브리프 ───────────────────────────────────────────────────
+def _trigger(beliefs: list) -> str:
+    order = {"quant_core": 0, "claude": 1, "gemini": 2}
+    parts = [b.get("falsification_trigger", "") for b in sorted(beliefs, key=lambda b: order.get(b.get("model_family"), 9)) if b.get("falsification_trigger")]
+    return " | ".join(parts)[:400]
+
+
+def brief_row(res: dict) -> dict:
+    f = res.get("fused") or {}
+    return {"p_up": f.get("p_up"), "expected_return_bps": f.get("expected_return_bps"), "jsd": f.get("jsd"),
+            "size_multiplier": f.get("size_multiplier", 0.0), "stress_multiplier": res.get("stress_multiplier", 0.0), "kelly": res.get("kelly", 0.0),
+            "falsification_trigger": _trigger(res.get("beliefs") or []), "families_present": f.get("families_present", []),
+            "escalated": bool(res.get("escalated")), "ok": bool(res.get("ok"))}
+
+
+def run_round_symbols(symbols, charts=None, market: dict | None = None, callers: dict | None = None, router=None, news=None,
+                      brief_path=None, publish: bool = True, bus_path=None, use_llm: bool = True, debate_path=None,
+                      phase: str = "full", pre_path=None) -> dict:
+    """종목마다 run_symbol 을 돌려 data/anip_brief.json 을 쓴다. 한 종목이 실패해도 나머지는 계속한다."""
+    rows, results = {}, {}
+    if phase == "pre":
+        try:
+            common.save_json(Path(pre_path) if pre_path else common.DATA / "anip_pre.json", {})
+        except Exception:      # noqa: BLE001
+            pass
+    for s in dict.fromkeys(str(x).upper() for x in symbols or [] if x):
+        try:
+            res = run_symbol(s, charts, market, callers, router, news, debate_path, publish, bus_path, use_llm, phase=phase, pre_path=pre_path)
+        except Exception as e:     # noqa: BLE001
+            res = {"symbol": s, "ok": False, "fused": {}, "beliefs": [], "stress_multiplier": 0.0, "kelly": 0.0, "error": type(e).__name__}
+        results[s] = res
+        rows[s] = brief_row(res)
+    doc = {"ts": anip.now_utc(), "symbols": rows}
+    common.save_json(Path(brief_path) if brief_path else common.DATA / "anip_brief.json", doc)
+    return {"brief": doc, "results": results}
+
+
+def default_symbols(mode: str | None = None) -> list[str]:
+    import engine
+    import modes
+    syms = list(engine.candidates(mode or modes.get_mode()))
+    syms += list((common.load_state().get("positions") or {}))
+    return list(dict.fromkeys(syms))[:12]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--symbols", default="", help="쉼표로 구분한 종목 (기본: 엔진 후보 + 보유)")
+    ap.add_argument("--phase", choices=("full", "pre", "fuse"), default="full", help="pre: 사전확률+Gemini / fuse: Claude ANIP 융합·반증·발행")
+    ap.add_argument("--no-llm", action="store_true", help="quant_core 사전확률만 쓴다")
+    a = ap.parse_args(argv)
+    syms = [s for s in a.symbols.replace(" ", "").split(",") if s] or default_symbols()
+    out = run_round_symbols(syms, use_llm=not a.no_llm, phase=a.phase)
+    for s, r in out["brief"]["symbols"].items():
+        pu = r["p_up"]
+        print(f"{s}: p_up={'-' if pu is None else f'{pu:.3f}'} jsd={r['jsd']} size={r['size_multiplier']} stress={r['stress_multiplier']} kelly={r['kelly']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

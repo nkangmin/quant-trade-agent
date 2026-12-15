@@ -31,6 +31,11 @@
 <div id="app" class="app" hidden>
 <header class="bar">
   <h1 class="brand">스웜 관측소</h1>
+  <div class="seg page-tabs" role="group" aria-label="화면 선택">
+    <button type="button" id="pageTrade" aria-pressed="true">거래</button>
+    <button type="button" id="pageResearch" aria-pressed="false">연구</button>
+    <button type="button" id="pageTelemetry" aria-pressed="false">인지 텔레메트리</button>
+  </div>
   <div class="bar-state" id="barState" aria-live="polite"></div>
   <div class="bar-actions">
     <div class="seg" role="group" aria-label="장부 선택">
@@ -40,8 +45,6 @@
     <button type="button" class="ghost" id="colorBtn" title="상승·하락 색 바꾸기">색상 한국식</button>
     <button type="button" class="ghost" id="orgBtn" aria-haspopup="dialog">조직도</button>
     <button type="button" class="ghost" id="replayBtn">토론 다시 보기</button>
-    <span class="who-am-i" id="whoAmI"></span>
-    <button type="button" class="ghost" id="logoutBtn">로그아웃</button>
   </div>
 </header>
 
@@ -67,7 +70,16 @@
 
 <p class="offline" id="offline" role="alert" hidden></p>
 
-<main class="layout">
+<main class="research" id="telemetry" hidden aria-label="Cognitive Telemetry Stream"></main>
+<main class="research" id="research" hidden aria-label="연구 현황">
+  <div class="rs-top">
+    <div class="rs-verdict" id="rsVerdict"></div>
+    <div class="rs-stats" id="rsStats"></div>
+  </div>
+  <div class="rs-grid" id="rsGrid"></div>
+</main>
+
+<main class="layout" id="tradeLayout">
   <aside class="side" aria-label="계좌와 진행 상황">
     <section class="card equity-card">
       <p class="eyebrow">총자산</p>
@@ -100,6 +112,7 @@
     <section class="card">
       <h2>오늘의 진행</h2>
       <p class="stage-now" id="stageNow"></p>
+      <p class="steps-sum" id="stepsSummary"></p>
       <ol class="steps" id="steps"></ol>
     </section>
     <section class="card grow">
@@ -169,6 +182,7 @@
         <button type="button" role="tab" id="paneOrders" aria-selected="false">오늘의 주문</button>
         <button type="button" role="tab" id="paneJournal" aria-selected="false">매매일지</button>
         <button type="button" role="tab" id="panePerf" aria-selected="false">성과</button>
+        <button type="button" role="tab" id="paneFut" aria-selected="false">선물</button>
         <button type="button" role="tab" id="paneSys" aria-selected="false">시스템</button>
       </div>
       <div class="pane" id="paneBody" role="tabpanel"></div>

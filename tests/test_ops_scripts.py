@@ -74,3 +74,15 @@ def test_positions_review_flags():
         "SGOV": {"qty": 5, "avg_price": 100}}, "last_prices": {}}
     lines = pr.review(st, {"AAA": 111, "BBB": 50}, today=date(2026, 11, 26))
     assert len(lines) == 2 and "목표 도달" in lines[0] and "보유" in lines[0] and "손절가 없음" in lines[1]
+
+
+def test_dashboard_no_login_needs_loopback_host():
+    import dashboard
+
+    class H(dashboard.Handler):
+        def __init__(self, host):
+            self.headers = {"Host": host} if host else {}
+            self.server = type("S", (), {"auth_required": False, "sessions": type("X", (), {"get": lambda s, t: None})()})()
+
+    assert H("127.0.0.1:8501")._user() == "dev"
+    assert H("evil.example.com")._user() is None and H(None)._user() is None
