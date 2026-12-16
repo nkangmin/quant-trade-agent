@@ -26,7 +26,7 @@ from common import DATA, load_json, save_json  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 STALE = 60                       # 보는 사람이 있을 때만, 1분에 한 번
-CACHE = Path.home() / "Library" / "Caches" / "swarm-usage"
+CACHE = Path.home() / "Library" / "Caches" / "qta-usage"
 MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
 
 
@@ -180,7 +180,7 @@ def ask_codex(popen=subprocess.Popen, timeout: float = 25) -> list[dict]:
                 return j.get("result")
         return None
     try:
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "swarm-usage", "title": "usage", "version": "1"}}})
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "qta-usage", "title": "usage", "version": "1"}}})
         read(1)
         send({"method": "initialized"})
         send({"id": 2, "method": "account/rateLimits/read"})

@@ -54,6 +54,7 @@ def test_start_and_stop_send_one_honest_notice(monkeypatch):
     monkeypatch.setattr(services, "start", lambda n: "이미 실행 중" if alive.get(n) else (alive.update({n: n != "news_feed"}) or "시작함 (pid 1)"))
     monkeypatch.setattr(services, "stop", lambda n: "껐음" if alive.pop(n, False) else "꺼져 있음")
     monkeypatch.setattr(services, "context_lines", lambda: ["보유 종목: 없음"])
+    monkeypatch.setattr(services, "site_remote", lambda: "https://quant-trade-agent.tail1.ts.net")
     monkeypatch.setattr(services.time, "sleep", lambda s: None)
     import common
     import safety

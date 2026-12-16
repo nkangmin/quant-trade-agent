@@ -16,11 +16,11 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import modes  # noqa: E402
 import ta_engine  # noqa: E402
-from common import DATA, load_json, save_json  # noqa: E402
+from common import BLUE_CHIPS, BROAD_ETFS, DATA, SECTOR_ETFS, load_json, save_json  # noqa: E402
 
-MIN_PRICE = {"beast": 3.0, "scalp": 10.0}
-MIN_DOLLAR_VOL = {"beast": 30e6, "scalp": 50e6}
 TOP_N = {"beast": 14, "scalp": 16}
+MIN_PRICE = {m: modes.MODES[m]["min_price"] for m in TOP_N}                  # 하한의 원본은 modes.MODES
+MIN_DOLLAR_VOL = {m: modes.MODES[m]["min_dollar_volume"] for m in TOP_N}
 
 
 def metrics(df: pd.DataFrame) -> dict | None:
@@ -88,7 +88,9 @@ def earnings_dates(symbols: list[str]) -> dict[str, str]:
 
 def build(downloader, with_earnings: bool = True, path: Path | None = None, trend: list[str] | None = None) -> dict:
     """downloader(symbols) -> {sym: DataFrame}. 결과를 universe_dynamic.json 으로 저장."""
-    pool = {"beast": modes.BEAST_CANDIDATES, "scalp": modes.SCALP_CANDIDATES}
+    # 거래소 제한 없음: NYSE·S&P500 대형주를 후보에 더한다(ETF 는 변동이 작아 스윙 후보에만)
+    pool = {"beast": list(dict.fromkeys(modes.BEAST_CANDIDATES + BLUE_CHIPS)),
+            "scalp": list(dict.fromkeys(modes.SCALP_CANDIDATES + BLUE_CHIPS + BROAD_ETFS + SECTOR_ETFS))}
     trend = trend or []
     allsyms = sorted(set(pool["beast"]) | set(pool["scalp"]) | set(trend))
     dfs = downloader(allsyms)

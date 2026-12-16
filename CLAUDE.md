@@ -1,6 +1,6 @@
-# 퀀트 투자 에이전트 — 마스터 지침
+# Quant Trade Agent — 마스터 지침
 
-미국 주식(USD) 20-에이전트 트레이딩 스웜. **기본값은 모의투자(PAPER_TRADING=True)**. 자세한 설명은 `docs/` 에 있고, 필요할 때만 읽는다.
+미국 주식(USD) 20-에이전트 트레이딩 에이전트. **기본값은 모의투자(PAPER_TRADING=True)**. 자세한 설명은 `docs/` 에 있고, 필요할 때만 읽는다.
 
 ## 지향점 (최우선)
 **하루 손실 3% 미만을 먼저 지키고, 그 안에서 이익 5% 를 노린다.** 보장되지 않는다. (`docs/RISK_POLICY.md`)
@@ -37,3 +37,15 @@
 에이전트 내부 출력은 ANIP Belief JSON 만(`scripts/anip.py`). 융합 `belief_fusion.py`, 라우터 `llm_router.py`, 퀀트 `scripts/quant_core/`, 알파 팩토리 `alpha_factory.py`, 기관 리포트 `institutional_report.py`. LLM 은 리스크 커널을 번복할 수 없고 주문 수량을 계산하지 않는다. 설계: `docs/SYSTEM_ARCHITECTURE_V3.md`.
 - V3.1: 라운드는 `scripts/cognitive_round.py`(ANIP 융합→`data/anip_brief.json`), 마감은 `calibrate_outcomes.py`·`institutional_report.py deliver`. ANIP 은 크기를 줄이거나 VETO 만 한다. 실데이터 결과 `docs/quant_research/verdict.json`(REJECTED).
 - V3.2: 라운드는 pre→/round→fuse 3단계. 점검·리허설 `python scripts/doctor_v3.py check|rehearsal`. 알파랩 V2 결과 `data/research/alpha_lab_v2_result.json`(5개 가설 모두 기각).
+
+## V4 (Quant Trade Agent, 맥에서 검증 전)
+설계 `docs/SYSTEM_ARCHITECTURE_V4.md`, 남은 문제 `docs/NEXT.md`. 위 안전 규칙은 그대로다.
+- pod 6개 `python scripts/modes.py --pod omni|micro|event|macro|statarb|shield`(`/start 1|2|3` 불변). shield 는 `/start` 로 풀리지 않고 pod 전환(`--pod`·대시보드)으로만 풀린다. pod 배분은 참고용이며 한도를 늘리지 않는다.
+- CME 14계약은 모의 장부 전용. 선물은 토스로 보내지 않는다(`broker_router.py`).
+- 맥 첫 실행: 저장소 루트에서 `bash scripts/mac_activate_v4.sh`(사용자가 직접). 알파랩 V3 는 아직 실행 전이라 결과가 없다.
+
+## V5·V6·V7 (실사용 검증 전)
+위 안전 규칙은 그대로다.
+- V5 분석·위험 모듈(양방향 믿음·pod 후보·알파 DSL·비중 제안·무효화 감시·TCA): 계획 `PLAN_V5.md`, 요약 `docs/SYSTEM_ARCHITECTURE_V6.md`.
+- V6 웹(FastAPI `scripts/web_api/`, PWA `dashboard/`, 애플 앱 `apple_app/`): `docs/SYSTEM_ARCHITECTURE_V6.md`, API `docs/API_V6.md`.
+- V7 Gemini×Claude 공동개발 `scripts/ai_co_dev.py`: `docs/AI_CO_DEV.md`.

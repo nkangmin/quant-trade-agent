@@ -345,7 +345,7 @@ def test_daily_report_files_and_telegram(reported):
     assert "LP 논평(AI 서사, 수치 검증 통과)" in text and "서사 폴백" not in text
     assert not re.search(r"\bnan\b|\binf\b", text + ht.read_text(encoding="utf-8"), re.I)
     z = zipfile.ZipFile(io.BytesIO(xl.read_bytes()))
-    assert len([n for n in z.namelist() if n.startswith("xl/worksheets/sheet")]) == 9
+    assert len([n for n in z.namelist() if n.startswith("xl/worksheets/sheet")]) == 10
     assert len(d["sent"]) == 1 and len(d["sent"][0].splitlines()) <= 10 and "NAV" in d["sent"][0] and "일일 보고" in d["sent"][0]
     assert sorted(p.suffix for p, _ in d["docs"]) == [".html", ".xlsx"] and all(p.exists() and TODAY in c for p, c in d["docs"])
     assert "AAPL" in text and "NVDA" in text                                           # 포지션·ANIP 가 보고서까지 이어졌다

@@ -56,10 +56,10 @@ def test_domain_connect_uses_private_serve_only(tmp_path):
 
     def runner(cmd, **kw):
         calls.append(cmd[1:])
-        body = json.dumps({"BackendState": "Running", "Self": {"DNSName": "quant-desk.tail1.ts.net."}})
+        body = json.dumps({"BackendState": "Running", "Self": {"DNSName": "quant-trade-agent.tail1.ts.net."}})
         return type("R", (), {"returncode": 0, "stdout": body, "stderr": ""})()
-    assert ds.connect("ts", runner=runner, hosts=tmp_path / "h.txt") == "https://quant-desk.tail1.ts.net"
-    assert (tmp_path / "h.txt").read_text().strip() == "quant-desk.tail1.ts.net"
+    assert ds.connect("ts", runner=runner, hosts=tmp_path / "h.txt") == "https://quant-trade-agent.tail1.ts.net"
+    assert (tmp_path / "h.txt").read_text().strip() == "quant-trade-agent.tail1.ts.net"
     assert ["serve", "--bg", "8501"] in calls and not any("funnel" in c for c in calls)
     assert ds.dns_name({"Self": {"DNSName": "evil.example.com."}}) is None
 

@@ -57,7 +57,7 @@ def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: st
     if broke:
         summary = "손실 한도 -3%를 넘었습니다. 원인을 점검한 뒤 다음 거래일에 임하겠습니다."
     out = [
-        "SWARM DESK",
+        "QUANT TRADE AGENT",
         "일일 운용 보고",
         f"{now:%Y년 %m월 %d일} · {modes.MODES[mode]['ko']} · 모의투자",
         LINE, "",
@@ -94,7 +94,7 @@ def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: st
                 f"   보유 근거: {p.get('reason') or '기록 없음'}"]
     notes = []
     if session.get("winddown"):
-        notes.append("Claude 토큰이 3% 미만이 되어 토론과 매매를 일찍 마쳤습니다. 손실 중인 단타는 팔지 않았습니다.")
+        notes.append("Claude 토큰이 3% 미만이 되어 토론과 매매를 일찍 마쳤습니다. 남은 단타는 마감 5분 전에 정리하는 원칙을 따랐습니다.")
     hand = common.load_json(common.DATA / "handover.json", {}) or {}
     if hand.get("active"):
         notes.append("안티그래비티 토큰이 5% 미만이라 번역을 Claude 가 인수했습니다.")

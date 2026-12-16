@@ -1,4 +1,4 @@
-"""대시보드를 무료 도메인(https://quant-desk.<내 테일넷>.ts.net)으로 연결한다.
+"""대시보드를 무료 도메인(https://quant-trade-agent.<내 테일넷>.ts.net)으로 연결한다.
 
   python scripts/domain_setup.py            연결 (Tailscale 앱 설치·로그인을 먼저 해야 한다)
   python scripts/domain_setup.py --off      연결 해제
@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import DATA  # noqa: E402
 
-NAME = "quant-desk"
+NAME = "quant-trade-agent"
 PORT = 8501
 HOSTS = DATA / "dashboard_hosts.txt"
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -42,15 +42,17 @@ def run(cli: str, *args: str, runner=subprocess.run) -> str:
     return r.stdout
 
 
-def connect(cli: str, runner=subprocess.run, hosts: Path | None = None) -> str:
+def connect(cli: str, runner=subprocess.run, hosts: Path | None = None, hostname: str = NAME) -> str:
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", hostname):
+        raise ValueError("이름은 영문 소문자·숫자·하이픈만 쓸 수 있습니다.")
     status = json.loads(run(cli, "status", "--json", runner=runner))
     if status.get("BackendState") != "Running":
         raise RuntimeError("Tailscale 에 로그인되어 있지 않습니다. 메뉴 막대의 Tailscale 에서 로그인한 뒤 다시 실행하세요.")
-    run(cli, "set", f"--hostname={NAME}", runner=runner)
+    run(cli, "set", f"--hostname={hostname}", runner=runner)
     name = None
     for _ in range(20):                      # 이름 변경이 반영될 때까지 잠깐 걸린다 (옛 이름이 먼저 읽힌다)
         name = dns_name(json.loads(run(cli, "status", "--json", runner=runner)))
-        if name and name.startswith(NAME):
+        if name and name.split(".")[0] == hostname:
             break
         time.sleep(1)
     if not name:
@@ -65,6 +67,7 @@ def connect(cli: str, runner=subprocess.run, hosts: Path | None = None) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--off", action="store_true")
+    ap.add_argument("--hostname", default=NAME, help=f"테일넷에서 쓸 이 맥의 이름 (기본 {NAME})")
     a = ap.parse_args(argv)
     cli = find_cli()
     if not cli:
@@ -79,7 +82,7 @@ def main(argv=None) -> int:
             HOSTS.unlink(missing_ok=True)
             print("도메인 연결을 해제했습니다.")
         else:
-            print(f"연결됐습니다: {connect(cli)}\n초대한 기기에서 이 주소로 접속해 관리자 아이디로 로그인하세요.")
+            print(f"연결됐습니다: {connect(cli, hostname=a.hostname)}\n초대한 기기에서 이 주소로 접속해 관리자 아이디로 로그인하세요.")
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
         print(f"실패: {e}")
         return 1

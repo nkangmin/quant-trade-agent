@@ -32,8 +32,9 @@ def review(state: dict, prices: dict, today: date | None = None) -> list[str]:
         sl, tg = p.get("stop_loss"), p.get("target")
         if tg and px >= float(tg):
             flags.append("목표 도달→매도 검토")
-        if mc["max_hold_days"] and days is not None and days > mc["max_hold_days"]:
-            flags.append(f"보유 {mc['max_hold_days']}일 초과→정리")
+        limit = mc["max_hold_days"]               # 0 = 당일, None = 무제한
+        if limit is not None and days is not None and days > limit:
+            flags.append(f"보유 {limit}일 초과→정리" if limit else "당일 보유 원칙 초과→정리")
         if sl and px <= float(sl) * 1.03:
             flags.append("손절 3% 이내")
         if not sl:

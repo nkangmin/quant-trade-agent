@@ -66,7 +66,8 @@ def test_telemetry_schema_and_determinism(tmp_path):
     rng = np.random.default_rng(0)
     mat = rng.normal(0, 0.01, (120, 5))
     doc = telemetry.build(returns=rng.normal(0, 0.01, 200), returns_matrix=mat)
-    assert set(doc) == {"ts", "regime_posterior", "jsd_mean", "jsd_by_symbol", "rmt", "hypotheses", "model_scores", "llm_usage", "vetoes_today"}
+    assert set(doc) == {"ts", "regime_posterior", "jsd_mean", "jsd_by_symbol", "rmt", "hypotheses", "model_scores", "llm_usage", "vetoes_today",
+                        "by_pod", "by_model_family", "tca_summary", "microstructure_summary", "alpha_dsl_stats", "watchdog_alerts"}
     assert set(doc["regime_posterior"]) == {"BULL", "SIDEWAYS", "VOLATILE", "CRASH"}
     assert abs(sum(doc["regime_posterior"].values()) - 1) < 1e-3
     assert set(doc["rmt"]) == {"absorption_ratio", "effective_rank"} and 1 <= doc["rmt"]["effective_rank"] <= 5

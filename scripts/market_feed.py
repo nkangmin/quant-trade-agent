@@ -3,7 +3,7 @@
   python scripts/market_feed.py --once          후보 종목 캔들 갱신 + 호가 1회 + 차트분석 보고서 생성
   python scripts/market_feed.py --loop          장중 반복 (캔들·분석·주요 종목 호가 5분. 보고 있는 종목의 실시간 시세는 live_feed.py)
 
-산출물: data/charts/<SYM>.json (일봉 + 5분봉), data/orderbook/<SYM>.json, data/ta_report.md, data/ta/<SYM>.json
+산출물: data/charts/<SYM>.json (일봉 + 5분봉), data/orderbook/<SYM>.json, data/microstructure/<SYM>.json, data/ta_report.md, data/ta/<SYM>.json
 호가는 토스 Open API 의 /orderbook (매수/매도 호가별 가격·수량)를 쓴다. 키가 없거나 실패하면 해당 종목만 건너뛴다.
 캔들은 토스 분봉이 KR 전용이라 미국 종목은 yfinance 를 쓴다. 네트워크 불가 시 기존 파일을 그대로 둔다(가짜 데이터 생성 안 함).
 """
@@ -19,6 +19,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import microstructure  # noqa: E402
 import modes  # noqa: E402
 import ta_engine  # noqa: E402
 from common import DATA, load_env, load_json, save_json  # noqa: E402
@@ -195,6 +196,8 @@ def main(argv=None) -> int:
             targets = syms[:6] if full else []
             if targets:
                 refresh_orderbook(client, targets)
+                for s in targets:
+                    microstructure.update(s, DATA)
 
     if a.once or not a.loop:
         cycle(True)

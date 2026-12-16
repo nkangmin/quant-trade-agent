@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import cognitive_nodes
 import risk_policy
 
 AGENT_IDS = [f"{i:02d}" for i in range(1, 21)]
@@ -90,5 +91,5 @@ def render(mode: str, ko: str, limits: str) -> str:
              "단, 리스크 계산기의 VETO 와 안전 규칙은 언제나 그대로다.", "",
              "## 지향점 (모든 에이전트, 최우선)", *GOAL, "",
              "## 공통", COMMON[mode], limits, "", "## 에이전트별 (자기 번호 줄을 따른다)"]
-    lines += [f"- {i}: {stance(mode, i)}" for i in AGENT_IDS]
+    lines += [f"- {i}: [{cognitive_nodes.name(i)}] {stance(mode, i)}" for i in AGENT_IDS]
     return "\n".join(lines) + "\n"

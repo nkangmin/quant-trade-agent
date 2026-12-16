@@ -1,0 +1,55 @@
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+html,body{height:100%;overflow-x:clip}
+body{background:var(--bg);color:var(--tx);font:14px/1.45 var(--font);-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;overflow-y:hidden;-webkit-tap-highlight-color:transparent}
+.boot-fail{display:none}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.skip{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.skip:focus{position:fixed;left:8px;top:calc(var(--safe-t) + 8px);width:auto;height:auto;clip:auto;background:var(--acc);color:#fff;padding:10px 14px;border-radius:10px;z-index:80}
+
+.shell{height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"top" "banner" "main";overflow-x:clip}
+.topbar{grid-area:top;display:flex;align-items:center;gap:8px;min-width:0;padding:calc(var(--safe-t) + 4px) calc(12px + var(--safe-r)) 4px calc(12px + var(--safe-l));background:var(--glass);-webkit-backdrop-filter:blur(24px) saturate(1.8);backdrop-filter:blur(24px) saturate(1.8);border-bottom:.5px solid var(--line);z-index:20}
+.brand{font-size:17px;font-weight:700;letter-spacing:-.02em;white-space:nowrap}
+.bar-state{display:flex;gap:6px;align-items:center;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
+.bar-actions{display:flex;gap:4px;flex:none}
+.banners{grid-area:banner;min-width:0}
+.main{grid-area:main;min-width:0;min-height:0;overflow-y:auto;overflow-x:clip;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;
+  padding:12px calc(12px + var(--safe-r)) calc(64px + env(safe-area-inset-bottom)) calc(12px + var(--safe-l))}
+.view{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);align-content:start;max-width:1600px;margin:0 auto}
+.col{display:grid;gap:12px;align-content:start;min-width:0;grid-template-columns:minmax(0,1fr)}
+
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:30;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px var(--safe-r) var(--safe-b) var(--safe-l);background:var(--glass);-webkit-backdrop-filter:blur(24px) saturate(1.8);backdrop-filter:blur(24px) saturate(1.8);border-top:.5px solid var(--line)}
+.tabbar button{min-height:52px;border:0;background:none;color:var(--dim);font-size:10.5px;font-weight:600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
+.tabbar button[aria-pressed="true"]{color:var(--acc)}
+.tabbar .ic{font-size:19px;line-height:1.2}
+
+.mgrid,.cgrid,.rgrid,.sgrid{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);align-content:start}
+.mgrid>*,.cgrid>*,.rgrid>*,.sgrid>*{min-width:0}
+
+@media (min-width:760px){
+  .cgrid,.rgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rgrid>.wide,.cgrid>.wide{grid-column:1/-1}
+  .view.desk{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (min-width:1000px){
+  .shell{grid-template-columns:200px minmax(0,1fr);grid-template-areas:"top top" "nav banner" "nav main";grid-template-rows:auto auto minmax(0,1fr)}
+  .tabbar{position:static;grid-area:nav;grid-row:2/4;display:flex;flex-direction:column;gap:2px;padding:10px 8px;border-top:0;border-right:.5px solid var(--line)}
+  .tabbar button{flex-direction:row;justify-content:flex-start;gap:10px;padding:0 12px;border-radius:10px;font-size:14px;min-height:44px}
+  .tabbar button[aria-pressed="true"]{background:var(--acc-soft)}
+  .tabbar .ic{font-size:16px;width:22px;text-align:center}
+  .main{padding-bottom:24px}
+  .mgrid{grid-template-columns:minmax(0,1fr) 320px}
+  .mgrid>.wide{grid-column:1/-1}
+  .sgrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+@media (min-width:1280px){
+  .view.desk{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr)}
+}
+@media print{
+  body{overflow:visible;background:#fff;color:#000}
+  .shell{display:block;height:auto}
+  .topbar,.tabbar,.banners,.no-print,.toast-host{display:none!important}
+  .main{overflow:visible;padding:0}
+  .rgrid{display:block}
+  .rep-frame{height:1500px}
+}

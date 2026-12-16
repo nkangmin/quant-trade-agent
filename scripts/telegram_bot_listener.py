@@ -4,6 +4,7 @@
   /pause       보유 종목은 유지, 신규 주문만 중단 (EMERGENCY_HALT)
   /panic_sell  킬 스위치: 전 보유종목 시장가 전량 청산 + EMERGENCY_HALT 켜기
   /resume      긴급 정지 해제
+  /codev_status, /codev_stop   Gemini x Claude 공동개발 루프 상태·중지
 60초마다 손절 워치독(check_stop_losses)이 stop_loss 설정 종목을 감시해 이탈 시 시장가 전량 매도한다.
 (손절 매도는 위험 축소 주문이므로 /pause 상태에서도 동작한다.)
 TELEGRAM_CHAT_ID 로 등록된 채팅에서 온 명령만 처리한다 (그 외는 무시).
@@ -60,7 +61,7 @@ def status_text(state: dict, live_holdings: list | None = None, live_cash: float
 
 
 STALE_AFTER = 600                              # 서버가 꺼져 있던 동안 쌓인 명령의 기준(초)
-STALE_OK = {"/pause", "/stop", "/help", "/now", "/status"}   # 늦게 실행해도 위험하지 않은 것
+STALE_OK = {"/pause", "/stop", "/help", "/now", "/status", "/codev_status", "/codev_stop"}   # 늦게 실행해도 위험하지 않은 것
 
 
 def stale_command(msg: dict, now: float | None = None) -> str | None:
@@ -198,6 +199,9 @@ def handle_command(text: str, client=None) -> str:
     reply = telegram_session.handle(text)
     if reply is not None:
         return reply
+    if cmd in ("/codev_status", "/codev_stop"):          # 공동개발 루프: 상태 조회와 중지만 (시작·되돌리기는 터미널)
+        import ai_co_dev
+        return ai_co_dev.status_text() if cmd == "/codev_status" else ai_co_dev.request_stop()
     state = load_state()
     if cmd == "/status":
         if not is_paper():
@@ -224,7 +228,7 @@ def handle_command(text: str, client=None) -> str:
         state["emergency_halt"] = False
         save_state(state)
         return "✅ 긴급 정지 해제 — 매매 재개 가능"
-    return "명령어:\n/status — 계좌 현황\n/pause — 신규 주문만 중단(보유 유지)\n/panic_sell — 전량 시장가 청산 + 매매 중단\n/resume — 중단 해제"
+    return "명령어:\n/status — 계좌 현황\n/pause — 신규 주문만 중단(보유 유지)\n/panic_sell — 전량 시장가 청산 + 매매 중단\n/resume — 중단 해제\n/codev_status — 공동개발 상태\n/codev_stop — 공동개발 중지"
 
 
 def run_listener() -> None:

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import contextlib
+import csv
+import functools
 import json
 import os
 from datetime import datetime
@@ -24,7 +26,46 @@ NAMES = {
     "GLD": "SPDR Gold",
 }
 
-REGIME_CAPS = {"BULL_TREND": 0.80, "OVERHEATED": 0.50, "SIDEWAYS": 0.60, "BEAR_CRASH": 0.20}
+
+# 확장 유동성 후보 (NYSE·S&P500 대형주와 ETF). UNIVERSE(장기 고정 목록)는 바꾸지 않고 선별기 후보로만 쓴다.
+# 표기는 Yahoo 형식(BRK-B). 다른 곳(nasdaqtrader·S&P500 목록)은 BRK.B 이므로 비교할 때 yahoo_symbol() 을 거친다.
+BLUE_CHIPS = ["BRK-B", "JPM", "V", "MA", "UNH", "LLY", "XOM", "CVX", "WMT", "HD", "JNJ", "PG", "CAT", "GE", "GS",
+              "MS", "BAC", "ORCL", "CRM", "NOW", "UBER", "SPOT", "ANET", "PLTR", "TSM", "NVO"]
+BROAD_ETFS = ["SPY", "QQQ", "IWM"]
+SECTOR_ETFS = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+LIQUID_UNIVERSE = list(dict.fromkeys(UNIVERSE + BLUE_CHIPS + BROAD_ETFS + SECTOR_ETFS))
+
+# market_data/symbols.csv 가 아직 없을 때 쓰는 상장 거래소. 이전 상장이 있을 수 있으므로 symbols.csv 가 우선한다.
+EXCHANGES = {
+    **{s: "NYSE" for s in BLUE_CHIPS if s not in ("WMT", "PLTR")},
+    **{s: "NASDAQ" for s in ATTACK + ["QQQ", "TLT", "WMT", "PLTR"]},
+    **{s: "ARCA" for s in ["SPY", "IWM", "GLD", "SGOV"] + SECTOR_ETFS},
+}
+
+
+def yahoo_symbol(symbol: str) -> str:
+    """종류주 표기를 Yahoo 형식으로 맞춘다 (BRK.B → BRK-B)."""
+    return str(symbol).strip().upper().replace(".", "-")
+
+
+@functools.lru_cache(maxsize=4)
+def _exchange_table(path: str, mtime_ns: int) -> dict:
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        return {yahoo_symbol(r["symbol"]): r["exchange"] for r in csv.DictReader(f) if r.get("symbol") and r.get("exchange")}
+
+
+def exchange_of(symbol: str, path: Path | None = None) -> str | None:
+    """상장 거래소(NASDAQ·NYSE·AMEX·ARCA·BATS). 모르면 None."""
+    p = path or ROOT / "market_data" / "symbols.csv"
+    key = yahoo_symbol(symbol)
+    try:
+        table = _exchange_table(str(p), p.stat().st_mtime_ns)
+    except (OSError, UnicodeDecodeError, csv.Error):
+        table = {}
+    return table.get(key) or EXCHANGES.get(key)
+
+
+REGIME_CAPS = {"BULL_TREND": 0.80,"OVERHEATED": 0.50, "SIDEWAYS": 0.60, "BEAR_CRASH": 0.20}
 MAX_SINGLE_WEIGHT = 0.20
 MDD_BUY_BLOCK = 0.15
 DEFAULT_CAPITAL = 10_000.0

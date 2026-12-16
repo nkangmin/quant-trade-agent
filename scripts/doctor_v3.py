@@ -33,8 +33,10 @@ JXA = """function run(argv){ ObjC.import('Foundation'); var out=[];
   return out.join('\\n'); }"""
 PROTECTED = ["portfolio_state.json", "portfolio_state_live.json", "scorecard.json", "telemetry.json",
              "telemetry_history.jsonl", "anip_brief.json", "anip_bus/latest.json", "anip_bus/history.jsonl",
-             "calibration_report.json", "calibration_state.json", "trade_log.jsonl", "integrity.json", "proposal.json"]
-NA = "자료 없음"
+             "calibration_report.json", "calibration_state.json", "trade_log.jsonl", "integrity.json", "proposal.json",
+             "pod_allocation.json"]
+NA = "자료 없음"                # institutional_report.NA_MISSING
+NA_PREOP = "미집계(운영 전)"    # institutional_report.NA_PREOP
 # 리포트에서 값이 채워져 있어야 할 항목: (표시 이름, 마크다운 표의 항목 라벨 조각)
 REQUIRED_ITEMS = [("VIX", "VIX"), ("RMT(흡수비)", "흡수비"), ("RMT(유효 순위)", "유효 순위"),
                   ("순열 엔트로피", "순열 엔트로피"), ("전달 엔트로피", "Transfer Entropy"),
@@ -294,14 +296,17 @@ def run_rehearsal(live_llm: bool = False, real_data: Path | None = None, out_dir
     changed = diff_snapshots(before, after)
     steps.append(_row(ACTION if changed else PASS, "보호 파일 해시 불변", ("변경됨: " + ", ".join(changed)) if changed else f"{len(before)}개 파일 전후 동일"))
     steps.append(_row(PASS if len(files) == 3 else ACTION, "리허설 리포트", ", ".join(str(v) for v in files.values()) or "생성 안 됨"))
-    miss = []
+    miss, na_missing = [], None
     if "md" in files:
-        miss = missing_items(files["md"].read_text(encoding="utf-8"))
+        text = files["md"].read_text(encoding="utf-8")
+        na_missing = text.count(NA)
+        steps.append(_row(WARN if na_missing else PASS, f"리포트 '{NA}' 개수", f"{na_missing}건 ('{NA_PREOP}' {text.count(NA_PREOP)}건은 별도)"))
+        miss = missing_items(text)
         have = {n for n, _ in miss}
         for name, _ in REQUIRED_ITEMS:
             steps.append(_row(WARN, f"리포트 항목 {name}", dict(miss)[name]) if name in have else _row(PASS, f"리포트 항목 {name}", "값 있음"))
     steps += api_check(fetch=fetch)
-    return {"rows": steps, "changed": changed, "missing": miss, "files": files}
+    return {"rows": steps, "changed": changed, "missing": miss, "na_missing": na_missing, "files": files}
 
 
 SETUP_HELP = """주인님, 아래 3가지를 터미널에서 순서대로 실행해 주세요.

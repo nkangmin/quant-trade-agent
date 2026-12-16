@@ -220,8 +220,10 @@ def shutdown() -> str:
 def set_halt(on: bool) -> str:
     if on:
         names = STATE_FILES                       # 정지는 두 장부 모두
+    elif not is_paper():
+        raise Refused("실전 장부의 정지는 웹 버튼으로 풀 수 없습니다.")
     else:
-        names = (STATE_FILES[0] if is_paper() else STATE_FILES[1],)
+        names = (STATE_FILES[0],)
     n = 0
     for name in names:
         st = load_json(DATA / name, None)
@@ -297,8 +299,102 @@ def restart_services() -> str:
     return "꺼져 있던 수집기를 켰습니다. " + " / ".join(out.splitlines())[:300]
 
 
+def change_pod(pod: str) -> str:
+    """포드 전환: 모드 전환과 같은 조건(사이클 중 금지). modes.set_pod 가 레거시 모드까지 맞춘다."""
+    p = modes.normalize_pod(pod)
+    if not p:
+        raise Refused("알 수 없는 포드입니다.")
+    running = _alive()
+    if (load_json(DATA / "session.json", {}) or {}).get("active") or (running and (load_json(JOB_FILE, {}) or {}).get("kind") == "start"):
+        raise Refused("투자 사이클이 도는 중에는 포드를 바꿀 수 없습니다. '사이클 중지' 후 바꾸세요.")
+    try:
+        modes.set_pod(p)
+    except ValueError as e:
+        raise Refused(str(e)[:200]) from None
+    legacy = modes.PODS[p]["legacy"]
+    modes.write_brief(legacy)
+    note = ""
+    if not running:
+        try:
+            refresh_data()
+            note = " 후보 종목과 차트분석을 새로 만드는 중입니다."
+        except Refused:
+            pass
+    return f"{modes.PODS[p]['ko']} 포드로 바꿨습니다(기본 모드 {modes.MODES[legacy]['ko']}). 보유 종목은 그대로입니다." + note
+
+
+def rehearsal() -> str:
+    """모의 리허설(doctor_v3 rehearsal, LLM 실호출 없음). 백그라운드 작업으로 돌고 진행은 /api/job 에서 본다."""
+    _no_replay()
+    if not is_paper():
+        raise Refused("실전 모드에서는 웹에서 실행할 수 없습니다.")
+    _spawn("rehearsal", "리허설(모의)", [PY, "scripts/doctor_v3.py", "rehearsal"], "doctor_v3.py")
+    return "모의 리허설을 시작했습니다(실제 LLM·주문 없음). 결과는 기관 보고서의 rehearsal_daily 로 남습니다."
+
+
+# ---------------------------------------------------------------- 점검(doctor_v3 check) 캐시
+# 점검은 .env 를 읽으므로 대시보드 프로세스가 아니라 하위 프로세스에서 돈다. 화면은 캐시만 받는다(막지 않음).
+DOCTOR_TTL = 300
+_doctor_lock = threading.Lock()
+_doctor: dict = {"ts": None, "rows": None, "running": False, "error": None, "_at": 0.0}
+
+
+def _doctor_job() -> None:
+    code = ("import sys, json; sys.path.insert(0, 'scripts'); import doctor_v3; "
+            "print(json.dumps([list(r) for r in doctor_v3.run_check()], ensure_ascii=False))")
+    rows, err = None, None
+    try:
+        r = subprocess.run([PY, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=180)
+        line = (r.stdout.strip().splitlines() or [""])[-1]
+        data = json.loads(line) if line.startswith("[") else None
+        if isinstance(data, list):
+            rows = [[str(x)[:300] for x in row[:3]] for row in data if isinstance(row, list) and len(row) >= 3]
+        else:
+            err = f"점검 실패(코드 {r.returncode})"
+    except (subprocess.SubprocessError, OSError, ValueError):
+        err = "점검 실행 실패 또는 시간 초과"
+    import time
+    with _doctor_lock:
+        _doctor.update(running=False, error=err, _at=time.time())
+        if rows is not None:
+            _doctor.update(rows=rows, ts=datetime.now().isoformat(timespec="seconds"))
+
+
+def doctor_status(force: bool = False) -> dict:
+    """캐시된 점검 결과. 오래됐으면 백그라운드로 다시 돌린다."""
+    import time
+    with _doctor_lock:
+        stale = time.time() - float(_doctor.get("_at") or 0) > DOCTOR_TTL
+        if (force or stale or _doctor["rows"] is None) and not _doctor["running"]:
+            _doctor["running"] = True
+            threading.Thread(target=_doctor_job, daemon=True).start()
+        return {k: v for k, v in _doctor.items() if not k.startswith("_")}
+
+
+# ---------------------------------------------------------------- 분석 작업(모의에서만, 주문 없음)
+ANALYSIS_JOBS = {
+    "run_pod_scan": ("포드 후보 스캔", "pod_engines.py", ["scan"]),
+    "run_portfolio_opt": ("포트폴리오 최적화", "portfolio_constructor.py", []),
+    "run_alpha_dsl": ("알파 DSL 탐색", "alpha_factory.py", ["evolve"]),
+    "refresh_telemetry": ("텔레메트리 갱신", "telemetry.py", []),
+}
+
+
+def analysis_job(action: str) -> str:
+    label, script, args = ANALYSIS_JOBS[action]
+    _no_replay()
+    if not is_paper():
+        raise Refused("실전 모드에서는 웹에서 실행할 수 없습니다.")
+    if not (SCRIPTS / script).is_file():
+        raise Refused(f"{label} 기능이 아직 설치되지 않았습니다.")
+    _spawn(action, label, [PY, f"scripts/{script}", *args], script)
+    return f"{label}을(를) 시작했습니다."
+
+
 def run(action: str, body: dict, user: str) -> str:
     table = {
+        "pod": lambda: change_pod(str(body.get("pod", ""))),
+        "rehearsal": rehearsal,
         "start": lambda: start_cycle(str(body.get("mode", ""))),
         "stop": stop,
         "mode": lambda: change_mode(str(body.get("mode", ""))),
@@ -313,6 +409,7 @@ def run(action: str, body: dict, user: str) -> str:
         "status": account_status,
         "refresh": refresh_data,
         "send_journal": send_journal,
+        **{name: (lambda n=name: analysis_job(n)) for name in ANALYSIS_JOBS},
     }
     if action not in table:
         raise Refused("알 수 없는 명령입니다.")

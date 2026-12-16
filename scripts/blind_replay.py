@@ -41,7 +41,7 @@ MIN_STOP, MAX_STOP, RR = 0.006, 0.05, 1.7
 MAX_ASKS, REVIEW_EVERY = 3, 6       # 매수 심사 최대 3번, 보유 점검 30분마다
 MODEL = "sonnet"
 FORCE_AT = "11:30"                  # 연습 모드(--practice): 이때까지 못 샀으면 반드시 한 번 산다
-SANDBOX = Path.home() / "Library" / "Caches" / "swarm-blind"
+SANDBOX = Path.home() / "Library" / "Caches" / "qta-blind"
 
 
 def close_hhmm(day: str) -> tuple[str, str]:

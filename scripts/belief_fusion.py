@@ -16,6 +16,8 @@ JSD_FLAG = 0.35           # 이 이상이면 추가 자료 수집
 MISSING_PENALTY = 0.25    # 모델 가족 하나가 빠질 때마다 더하는 불확실성
 KELLY_CAP = 0.25
 _P_EPS = 1e-4
+CLIFF_PENALTY = 0.5       # 유동성 절벽이면 liquidity_cliff 페널티 하한
+VPIN_FLOOR = 0.5          # vpin 이 이 값을 넘는 만큼 최대 0.5 까지 페널티
 
 
 def logit(p: float) -> float:
@@ -88,14 +90,28 @@ def fuse(beliefs: list[dict], calibration: dict | None = None, expected_families
             "family_p_up": {f: round(v["p_up"], 4) for f, v in fam_fused.items()}}
 
 
+def direction(fused: dict) -> str:
+    """기대수익과 p_up 이 같은 쪽일 때만 LONG/SHORT, 엇갈리면 FLAT. SHORT 는 주문 권한이 아니다(현물은 롱 전용)."""
+    mu, p = fused.get("expected_return_bps", 0.0), fused.get("p_up", 0.5)
+    if mu > 0 and p > 0.5:
+        return "LONG"
+    if mu < 0 and p < 0.5:
+        return "SHORT"
+    return "FLAT"
+
+
 # ── Falsification Engine ────────────────────────────────────────────────────
-def deterministic_stress(fused: dict, feats: dict | None = None) -> dict:
-    """결정론 기본 스트레스. feats(옵션): tail_corr, spread_bps, factor_crowding, event_risk ∈ [0,1] 안팎."""
+def deterministic_stress(fused: dict, feats: dict | None = None, side: str = "LONG") -> dict:
+    """결정론 기본 스트레스. feats(옵션): tail_corr, spread_bps, liquidity_cliff, vpin, factor_crowding, event_risk.
+    side=SHORT 면 국면 취약성을 상승 국면 쪽으로 본다."""
     f = feats or {}
     r = fused.get("regime_posterior", {})
-    pen = {"regime_fragility": min(1.0, r.get("CRASH", 0) + 0.5 * r.get("VOLATILE", 0)),
+    against = "BULL" if side == "SHORT" else "CRASH"
+    liq = max(float(f.get("spread_bps", 0.0)) / 100, CLIFF_PENALTY if f.get("liquidity_cliff") else 0.0,
+              float(f.get("vpin", 0.0)) - VPIN_FLOOR)
+    pen = {"regime_fragility": min(1.0, r.get(against, 0) + 0.5 * r.get("VOLATILE", 0)),
            "tail_correlation": min(1.0, max(0.0, float(f.get("tail_corr", 0.0)))),
-           "liquidity_cliff": min(1.0, max(0.0, float(f.get("spread_bps", 0.0)) / 100)),
+           "liquidity_cliff": min(1.0, max(0.0, liq)),
            "factor_crowding": min(1.0, max(0.0, float(f.get("factor_crowding", 0.0)))),
            "hidden_event": min(1.0, max(0.0, float(f.get("event_risk", 0.0))))}
     return {"attacker_family": "quant_core", "target_family": "quant_core", "symbol": fused.get("symbol", "?"),
@@ -113,9 +129,9 @@ def opposite_family(fused: dict) -> str:
     return "gemini" if lead == "claude" else "claude"
 
 
-def falsify(fused: dict, attacker=None, feats: dict | None = None) -> list[dict]:
+def falsify(fused: dict, attacker=None, feats: dict | None = None, side: str = "LONG") -> list[dict]:
     """반대 모델 가족이 공격한다. attacker(fused, family) → StressPenaltyTensor dict. 실패하면 결정론 스트레스만 남는다."""
-    out = [anip.validate_stress(deterministic_stress(fused, feats))]
+    out = [anip.validate_stress(deterministic_stress(fused, feats, side))]
     if attacker is not None:
         fam = opposite_family(fused)
         try:
@@ -139,10 +155,10 @@ def stress_multiplier(tensors: list[dict]) -> float:
     return max(0.0, min(1.0, mult))
 
 
-def kelly_fraction(fused: dict, stress_mult: float = 1.0, cap: float = KELLY_CAP) -> float:
-    """분수 켈리 비율(자산 대비). 불확실성·JSD·스트레스로 축소하며 음수(롱 우위 없음)는 0."""
+def kelly_fraction(fused: dict, stress_mult: float = 1.0, cap: float = KELLY_CAP, side: str = "LONG") -> float:
+    """분수 켈리 비율(자산 대비). 불확실성·JSD·스트레스로 축소하며 그 방향(side)의 우위가 없으면 0."""
     sd = fused["return_std_bps"]
-    mu = fused["expected_return_bps"]
+    mu = fused["expected_return_bps"] * (-1 if side == "SHORT" else 1)
     if sd <= 0 or mu <= 0:
         return 0.0
     f = (mu / sd ** 2) * 1e4 * (1 - fused["epistemic_uncertainty"]) * fused["size_multiplier"] * stress_mult

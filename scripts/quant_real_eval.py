@@ -427,10 +427,13 @@ def part_a(close, dvol, qqq, n_top, s0):
     return series, qr, sizes
 
 
-def sealed_gauntlet(h, net_returns, turnover, perf_matrix, excess_matrix, guard_log: Path, record: bool, factory):
-    """봉인 홀드아웃은 가설당 1회(guard 로그가 가설별). record=False 면 alpha_factory 장부에는 쓰지 않는다."""
+def sealed_gauntlet(h, net_returns, turnover, perf_matrix, excess_matrix, guard_log: Path, record: bool, factory,
+                    gross_returns=None):
+    """봉인 홀드아웃은 가설당 1회(guard 로그가 가설별). record=False 면 alpha_factory 장부에는 쓰지 않는다.
+    net_returns 는 1x 비용 차감 순수익이다 → gross 를 명시(없으면 회전율로 복원)해 비용을 두 번 빼지 않는다."""
     g = vl.HoldoutGuard(len(net_returns), HOLDOUT_FRAC, guard_log)
-    kw = dict(excess_matrix=excess_matrix, cost_bps=ONE_WAY_COST * 1e4, guard=g, n_boot=300, block=10, seed=0)
+    kw = dict(excess_matrix=excess_matrix, cost_bps=ONE_WAY_COST * 1e4, guard=g, n_boot=300, block=10, seed=0,
+              gross_returns=gross_returns, net_of_costs=True)
     try:
         if record:
             res = factory.run_gauntlet(h, net_returns, turnover, perf_matrix, **kw)
@@ -505,7 +508,7 @@ def evaluate(top: int, daily_dir: Path, symbols_csv: Path, out: Path, record: bo
         res = None
         if (not record) or (fresh and h["status"] == "lookahead_tested"):
             res = sealed_gauntlet(h or {"id": hid, "statement": statement}, netm[:, pi], tp, netm, exm,
-                                  hdir / f"holdout_{hid}.json", record and fresh, af)
+                                  hdir / f"holdout_{hid}.json", record and fresh, af, gross_returns=gp)
         elif h is not None and h.get("gauntlet"):
             res = {"passed": h["gauntlet"]["passed"], "reasons": h["gauntlet"]["reasons"], "checks": {}, "n_trials": h["gauntlet"]["n_trials"],
                    "note": "이전 실행 기록 재사용(홀드아웃 재열람 금지)"}

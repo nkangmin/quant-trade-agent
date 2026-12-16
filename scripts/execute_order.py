@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import broker_router  # noqa: E402
 import common  # noqa: E402
 import engine  # noqa: E402
 import fees  # noqa: E402
@@ -117,7 +118,7 @@ def sync_live_state(client, state: dict, capital_cap: float | None = None) -> di
         if q <= 0 or t not in known:
             continue
         positions[t] = {"qty": q, "avg_price": float(h["avg_price"])}
-        for k in ("stop_loss", "stop_sell_submitted", "target", "mode", "opened"):
+        for k in ("stop_loss", "stop_sell_submitted", "target", "mode", "opened", *trade_journal.META_KEYS):
             if t in old and old[t].get(k) is not None:
                 positions[t][k] = old[t][k]
         if float(h["last_price"]) > 0:
@@ -161,6 +162,10 @@ def paper_fill(state: dict, order: dict, mode: str | None = None) -> dict:
         for k in ("reason", "horizon"):          # 보고서의 보유 근거·예상 매도 시기
             if order.get(k):
                 state["positions"][t][k] = str(order[k])[:200]
+        for k in trade_journal.META_KEYS:        # 출처·무효화 규칙·TCA 기준가
+            v = trade_journal.clean_rule(order.get(k)) if k == "falsification_rule" else order.get(k)
+            if v:
+                state["positions"][t][k] = v
     else:
         cur = state["positions"].get(t)
         if not cur or cur["qty"] < qty:
@@ -209,9 +214,11 @@ def record_trade(state: dict, order: dict, result: dict, mode: str | None = None
                          else round((px - cost) * qty, 2) if cost and qty > 0 else None),
         "method": result.get("method"), "stop_loss": order.get("stop_loss"), "target": order.get("target"),
         "mode": mode, "reason": order.get("reason") or "; ".join(result.get("log") or []),
+        **{k: order[k] for k in trade_journal.META_KEYS if order.get(k)},
     })
     if result["filled_qty"] <= 0:
         return
+    trade_journal.log_tca(order["ticker"], side, qty, px, order)
     state["trades_today"].append({
         "time": datetime.now().strftime("%H:%M:%S"), "ticker": order["ticker"], "side": order["side"].upper(),
         "qty": result["filled_qty"], "price": result["avg_price"],
@@ -220,9 +227,40 @@ def record_trade(state: dict, order: dict, result: dict, mode: str | None = None
     })
 
 
+def _broker_view(order: dict) -> dict:
+    """이 경로의 주문 모양(ticker 키, 자산군 생략 = 주식·ETF)을 broker_router 가 판정할 모양으로 바꾼다.
+    자산군이 없고 ticker 가 맨 기호(CL 콜게이트, ES 에버소스 등)면 주식으로 본다. 'ES=F'·'MNQH27' 같은 선물 표기,
+    선물 자산군, 만기·계약월·승수 필드, ticker 없이 symbol 만 있는 주문(선물 장부 모양)은 그대로 넘겨 거부되게 한다."""
+    if not isinstance(order, dict) or order.get("asset_class") or not order.get("ticker"):
+        return order
+    sym = str(order["ticker"]).upper().strip()
+    if order.get("symbol") and str(order["symbol"]).upper().strip() != sym:
+        return order
+    root = broker_router.future_root(sym)
+    if root and root != sym:
+        return order
+    return {**order, "asset_class": broker_router.ASSET_EQUITY}
+
+
+def broker_violations(orders: list) -> list[str]:
+    """토스로 갈 수 없는 주문(CME 선물 등). 가상 체결·실전 전송 전에 막는다."""
+    out = []
+    for o in orders or []:
+        try:
+            broker_router.EquityBrokerAdapter().accept(_broker_view(o))
+        except broker_router.BrokerUnsupportedAssetError as e:
+            out.append(str(e))
+    return out
+
+
 def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
         state_path: Path | None = None, market: dict | None = None, now=None, mode: str | None = None) -> dict:
     load_env()
+    # 주문 입구: CME 선물 등 토스 미지원 자산은 가상 체결·실전 전송·장부 동기화 전에 거부한다
+    unsupported = broker_violations(proposal.get("orders", []))
+    if unsupported:
+        return {"executed": False, "results": [],
+                "verdict": {"verdict": "VETO", "violations": unsupported, "mdd": 0.0, "guard": "broker"}}
     market = market or load_market_meta()
     mode = mode or modes.get_mode()
 
@@ -278,8 +316,14 @@ def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
     results = []
     # 매도 → 매수 순서로 현금 확보
     for o in sorted(proposal["orders"], key=lambda x: 0 if x["side"].upper() == "SELL" else 1):
+        sent = o                  # 주문 ID 는 원래 주문으로 만든다(부가 정보가 중복 방지를 바꾸지 않게)
+        meta = trade_journal.provenance(o, o.get("ticker"), market.get("prices", {}).get(o.get("ticker")))
+        if o["side"].upper() == "SELL":          # 매도는 팔리는 포지션의 출처를 이어받는다
+            held = state["positions"].get(o.get("ticker")) or {}
+            meta.update({k: held[k] for k in ("pod", "model_family") if held.get(k) and not o.get(k)})
+        o = {**o, **meta}
         if use_live:
-            res = execute_with_reconciliation(client, o, sleep=sleep, client_order_id=make_client_order_id(o))
+            res = execute_with_reconciliation(client, o, sleep=sleep, client_order_id=make_client_order_id(sent))
             state["live_orders_today"] = int(state.get("live_orders_today", 0)) + 1
             # 실전 체결분을 장부(상태 파일)에도 반영해 리포트/리스크 계산에 쓴다
             if res["filled_qty"] > 0:

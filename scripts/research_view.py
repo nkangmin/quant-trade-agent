@@ -101,6 +101,51 @@ def _doc_row(qdir: Path, key: str, title: str, about: str) -> dict:
     return {"key": key, "title": title, "about": about, "exists": True, "mtime": int(p.stat().st_mtime), "file": p.name}
 
 
+def _num(v):
+    """화면용 숫자: 유한한 float 만, 나머지는 None."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return round(f, 4) if f == f and abs(f) != float("inf") else None
+
+
+ALPHA_LAB_FILES = (("v3", "alpha_lab_v3_result.json"),)   # V2 결과(5개 모두 기각)는 과거 기록이라 표에 섞지 않는다
+
+
+def alpha_lab(root: Path) -> dict:
+    """알파 랩 V3 결과 표. 결과 파일이 없으면 '미실행'."""
+    for ver, name in ALPHA_LAB_FILES:
+        doc = _read_json(root / "data" / "research" / name)
+        if isinstance(doc, dict):
+            break
+    else:
+        return {"ran": False, "label": "미실행", "version": None, "ts": None, "rows": [], "limitations": []}
+    hs = doc.get("hypotheses")
+    items = list(hs.values()) if isinstance(hs, dict) else (hs if isinstance(hs, list) else [])
+    rows = []
+    for h in items[:60]:
+        if not isinstance(h, dict):
+            continue
+        net = ((h.get("primary_stats") or {}).get("net_1x") or {}) if isinstance(h.get("primary_stats"), dict) else {}
+        cp = h.get("cpcv_excess_tbill") or h.get("cpcv")
+        cp = cp if isinstance(cp, dict) else {}
+        info = h.get("info") if isinstance(h.get("info"), dict) else {}
+        g = h.get("gauntlet") if isinstance(h.get("gauntlet"), dict) else {}
+        reused = bool(g.get("reused_previous") or h.get("holdout_reused") or h.get("holdout_reuse"))
+        reasons = g.get("reasons") if isinstance(g.get("reasons"), list) else []
+        rows.append({"id": _clip(h.get("hid") or h.get("id"), 20), "name": _clip(h.get("name") or h.get("statement"), 80),
+                     "cagr": _num(net.get("cagr")), "sharpe": _num(net.get("sharpe")), "mdd": _num(net.get("mdd")),
+                     "cpcv_sharpe": _num(cp.get("path_sharpe_mean")),
+                     "passed": bool(g.get("passed")) if g else None,
+                     "reasons": _clip(", ".join(str(x) for x in reasons), 160),
+                     "n_trials": int(_num(g.get("n_trials")) or 0), "holdout_reused": reused,
+                     "note": _clip(h.get("reason") or info.get("note") or h.get("note"), 120)})
+    lim = doc.get("limitations") if isinstance(doc.get("limitations"), list) else []
+    return {"ran": True, "label": "실행됨", "version": ver, "ts": _clip(doc.get("ts"), 40) or None, "rows": rows,
+            "limitations": [_clip(x, 200) for x in lim[:10]]}
+
+
 def build(root: Path) -> dict:
     qdir = root / "docs" / "quant_research"
     v = _read_json(qdir / "verdict.json") or {}
@@ -141,6 +186,7 @@ def build(root: Path) -> dict:
     return {"verdict": verdict, "reason": reason, "declared": declared if declared in VERDICTS else None,
             "verdict_ts": _clip(v.get("ts"), 40) or None, "docs": docs, "model_cards": n_cards, "gates": gates,
             "hypotheses": hyps, "trials": {"runs": runs, "tried": tried, "passed": passed},
+            "alpha_lab": alpha_lab(root),
             "roles": [{"name": n, "duty": d} for n, d in ROLES],
             "literature": [{"title": t, "use": u, "url": url, "checked": False} for t, u, url in LITERATURE],
             "notes": ["백테스트 결과는 미래 수익의 증명이 아닙니다.", "AI 에이전트는 주문 권한이 없고, 실전 승인은 터미널·텔레그램에서만 합니다.",

@@ -3,7 +3,7 @@
   python scripts/live_feed.py            반복 실행
   python scripts/live_feed.py --once AAPL
 
-산출물: data/toss/<SYM>.json (1분봉 + 일봉), data/toss/<SYM>.quote.json (현재가 + 최근 체결), data/orderbook/<SYM>.json
+산출물: data/toss/<SYM>.json (1분봉 + 일봉), data/toss/<SYM>.quote.json (현재가 + 최근 체결), data/orderbook/<SYM>.json, data/microstructure/<SYM>.json
 토스 /api/v1/candles 는 1m, 1d 만 제공한다. 다른 봉 단위는 대시보드가 합쳐서 만든다.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import market_feed  # noqa: E402
+import microstructure  # noqa: E402
 from common import DATA, load_env, load_json, save_json  # noqa: E402
 
 TOSS_DIR = DATA / "toss"
@@ -136,6 +137,7 @@ def cycle(client, symbols: list[str], candles: bool = True, sleep=time.sleep) ->
                 sleep(2)
             else:
                 print(f"{s} 시세 오류: {str(e)[:120]}", flush=True)
+        microstructure.update(s, DATA)
 
 
 def main(argv=None) -> int:

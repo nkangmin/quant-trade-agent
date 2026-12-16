@@ -11,6 +11,7 @@ import json
 import math
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,7 @@ import belief_fusion  # noqa: E402
 import common  # noqa: E402
 import gemini_client  # noqa: E402
 import llm_router  # noqa: E402
+import microstructure  # noqa: E402
 import model_calibration  # noqa: E402
 from quant_core import physics_econophysics as phys  # noqa: E402
 from quant_core import stat_econometrics as stat  # noqa: E402
@@ -29,7 +31,10 @@ from quant_core import stat_econometrics as stat  # noqa: E402
 MIN_BARS = 60            # 이보다 봉이 적으면 사전확률은 거의 무정보(불확실성 크게)
 HORIZON = 5              # 일봉 5개
 EXPECTED = ("claude", "gemini")
+CORPUS_DAYS = 14         # 이보다 오래된 이벤트는 모델에 넘기지 않는다
 UNCONFIGURED_SHRINK = 0.80   # Gemini 키 미설정(단일 가족) 시 크기 완만 축소
+MICRO_MAX_AGE_SEC = 900  # 이보다 오래된 호가·체결 지표는 쓰지 않는다
+_BOTH = "상승·하락 어느 쪽이든. 하락 우위면 p_up<0.5, expected_return_bps<0"
 _UNIFORM = {"BULL": 0.25, "SIDEWAYS": 0.25, "VOLATILE": 0.25, "CRASH": 0.25}
 
 
@@ -139,14 +144,16 @@ def _prior(symbol: str, charts=None, market: dict | None = None) -> tuple[dict, 
     feats.update({"s_score": s_last, "half_life": hl, "hurst": hurst, "branching": branching, "vel": vel, "perm_entropy": pe,
                   "te_qqq": te, "corr_qqq": corr, "bocpd": cp, "sigma_d": sig_d, "var95": var95, "p_up": p_up})
     fh = hashlib.sha1(json.dumps({k: round(v, 5) if isinstance(v, float) else v for k, v in feats.items()}, sort_keys=True).encode()).hexdigest()[:10]
-    stop = float(c[-1]) * math.exp(-1.5 * sig_d)
+    down = mu < 0
+    stop = float(c[-1]) * math.exp((1.5 if down else -1.5) * sig_d)
+    feats["falsification_rule"] = {"price_above" if down else "price_below": round(stop, 2), "bocpd_above": 0.5}
     belief = anip.make_belief(
         agent_id="Q-prior", model_family="quant_core", model_id="quant_core:v1", symbol=sym, horizon_bars=HORIZON,
         expected_return_bps=mu, return_std_bps=std, tail_left_5pct_bps=-max(var95 * math.sqrt(HORIZON) * 1e4, 1.0), p_up=p_up,
         epistemic_uncertainty=u, regime_posterior=post,
         signal_lineage=[f"feat:{fh}", f"ou_s:{sym}:{s_last:.2f}", f"hl:{hl:.1f}" if math.isfinite(hl) else "hl:inf", f"hurst:{hurst:.2f}",
                         f"hawkes_br:{branching:.2f}", f"kalman_v:{vel:.5f}", f"perm_ent:{pe:.2f}", f"te_qqq:{te:.3f}", f"bocpd:{cp:.2f}"],
-        falsification_trigger=f"{sym} 종가<{stop:.2f}(-1.5σ일) 또는 |OU s-score|<0.3 또는 BOCPD 변화확률>0.5")
+        falsification_trigger=f"{sym} 종가{'>' if down else '<'}{stop:.2f}({'+' if down else '-'}1.5σ일) 또는 |OU s-score|<0.3 또는 BOCPD 변화확률>0.5")
     return belief, feats
 
 
@@ -184,7 +191,45 @@ def _debate_beliefs(symbol: str, path=None) -> list[dict]:
     return out
 
 
-def _llm_belief(task: str, prompt: str, callers, symbol: str, route=None) -> tuple[dict | None, str | None]:
+def _corpus_block(symbol: str, path=None) -> tuple[str, list[str]]:
+    """event_corpus.json 에서 이 종목 + 시장 전체(symbol 빈 값) 최근 이벤트를 (프롬프트 구획, event_id 목록)으로. 없으면 ("", [])."""
+    doc = common.load_json(Path(path) if path else common.DATA / "event_corpus.json", None)
+    events = doc.get("events") if isinstance(doc, dict) else None
+    if not isinstance(events, list):
+        return "", []
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=CORPUS_DAYS)).strftime("%Y-%m-%d")
+    want = symbol.replace("-", ".")
+    own, market = [], []
+    for e in events:
+        if not isinstance(e, dict) or not re.fullmatch(r"[0-9a-f]{8,64}", str(e.get("event_id", ""))) or str(e.get("date", "")) < cutoff:
+            continue
+        s = str(e.get("symbol") or "").upper().replace("-", ".")
+        if s in ("", want):
+            (own if s else market).append(e)
+    newest = lambda rows: sorted(rows, key=lambda e: str(e.get("date", "")), reverse=True)   # noqa: E731
+    picked = newest(own)[:8] + newest(market)[:6]
+    lines = []
+    for e in picked:
+        text = " ".join(str(e.get(k) or "") for k in ("date", "source", "type", "symbol", "title"))
+        lines.append(f"[{e['event_id']}] " + " ".join(text.replace("<", " ").replace(">", " ").split()))
+    if not lines:
+        return "", []
+    block = llm_router.sanitize_untrusted("\n".join(lines), 3000)
+    ids = [str(e["event_id"]) for e in picked if f"[{e['event_id']}]" in block]      # 정화·길이 제한에서 남은 것만
+    return f"\n{block}\n근거로 쓴 이벤트는 signal_lineage 에 'event:<event_id>' 로 적어라.", ids
+
+
+def _cite_events(raw: dict, event_ids) -> None:
+    """모델이 실제로 인용한 event_id 만 'event:<id>' 로 남긴다. 제공하지 않은 event: 표기는 버린다."""
+    lin = raw.get("signal_lineage") or []
+    if not isinstance(lin, list):
+        return
+    cited = [f"event:{i}" for i in event_ids if any(i in str(x) for x in lin)]
+    rest = [x for x in lin if not str(x).startswith("event:") and not any(i in str(x) for i in event_ids)]
+    raw["signal_lineage"] = rest[:20 - len(cited)] + cited      # anip 은 앞 20개만 남기므로 인용 자리를 확보한다
+
+
+def _llm_belief(task: str, prompt: str, callers, symbol: str, route=None, event_ids=()) -> tuple[dict | None, str | None]:
     """라우터로 질의해 ANIP 믿음 하나를 얻는다. 실패하면 (None, 사유). 응답의 가족을 실제 호출 가족으로 덮어쓴다."""
     res = (route or llm_router.route)(task, prompt, callers)
     if not res.get("ok"):
@@ -195,6 +240,8 @@ def _llm_belief(task: str, prompt: str, callers, symbol: str, route=None) -> tup
         raw["symbol"] = symbol
         raw.setdefault("agent_id", f"{res['family']}-{task}")
         raw.setdefault("model_id", f"{res['family']}:{res['tier']}")
+        if event_ids:
+            _cite_events(raw, event_ids)
         return anip.validate_belief(raw), None
     except (AttributeError, ValueError, TypeError, anip.AnipError) as e:
         return None, f"parse:{type(e).__name__}"
@@ -221,7 +268,8 @@ def _news_text(symbol: str, market: dict, news) -> str:
 
 def _stress_attacker(callers, route=None):
     def attack(fused: dict, family: str) -> dict:
-        prompt = (f"반대 모델 가족({family}) 반증가로서 {fused.get('symbol')} 롱 믿음을 공격하라. 융합 p_up={fused.get('p_up'):.3f}, "
+        side = "숏" if belief_fusion.direction(fused) == "SHORT" else "롱"
+        prompt = (f"반대 모델 가족({family}) 반증가로서 {fused.get('symbol')} {side} 믿음을 공격하라. 융합 p_up={fused.get('p_up'):.3f}, "
                   f"mu={fused.get('expected_return_bps'):.1f}bps. JSON 하나만: "
                   '{"penalties":{"regime_fragility":0~1,"tail_correlation":0~1,"liquidity_cliff":0~1,"factor_crowding":0~1,"hidden_event":0~1},'
                   '"veto_request":false,"evidence_ids":[]}. 설명 문장 금지.')
@@ -236,15 +284,35 @@ def _stress_attacker(callers, route=None):
     return attack
 
 
+def _micro_feats(symbol: str, now: datetime | None = None) -> dict:
+    """신선한 미시구조 지표만. 호가·체결 시각이 없거나 오래됐으면 그 항목은 쓰지 않는다."""
+    m = microstructure.load(symbol, common.DATA)
+    if not m:
+        return {}
+    now = now or datetime.now(timezone.utc)
+
+    def fresh(ts) -> bool:
+        try:
+            t = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            return False
+        return abs((now - t).total_seconds()) <= MICRO_MAX_AGE_SEC
+
+    f = _safe(lambda: microstructure.feats(m), {})
+    keep = (("spread_bps", "liquidity_cliff") if fresh(m.get("book_ts")) else ()) + (("vpin",) if fresh(m.get("trade_ts")) else ())
+    return {k: v for k, v in f.items() if k in keep}
+
+
 # ── 2. 종목 한 개 ───────────────────────────────────────────────────────────
 def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: dict | None = None, router=None, news=None,
                debate_path=None, publish: bool = True, bus_path=None, use_llm: bool = True, calibration: dict | None = None,
-               phase: str = "full", pre_path=None) -> dict:
+               phase: str = "full", pre_path=None, corpus_path=None) -> dict:
     """한 종목의 인지 라운드. router 는 llm_router.route 대체(테스트 주입). 재질의는 정확히 최대 1회.
     phase: full(기본) | pre(사전확률+Gemini 만, Claude 호출 0, 버스 미발행) | fuse(debate_log 의 Claude 믿음 + pre 캐시의 Gemini 믿음 융합)."""
     sym = str(symbol).upper()
     market = market or {}
     prior, feats = _prior(sym, charts, market)
+    rule = feats.get("falsification_rule", {})         # 봉 부족이면 빈 규칙(감시는 경보만)
     beliefs = [prior]
     notes: list[str] = []
     if phase == "pre":
@@ -254,13 +322,14 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
         base = _summary(prior)
         cl = [] if phase == "pre" else _debate_beliefs(sym, debate_path)
         if not cl and phase == "full":
-            b, why = _llm_belief("arbitrate", f"{sym} 롱 믿음을 ANIP JSON 하나로만 낸다(model_family=claude). 사전확률: {base}. 스키마: {_SCHEMA}",
+            b, why = _llm_belief("arbitrate", f"{sym} 방향 믿음({_BOTH})을 ANIP JSON 하나로만 낸다(model_family=claude). 사전확률: {base}. 스키마: {_SCHEMA}",
                                  callers, sym, router)
             cl = [b] if b else []
             if why:
                 notes.append(f"claude:{why}")
         beliefs += cl
-        ctx = _news_text(sym, market, news)
+        events, event_ids = _corpus_block(sym, corpus_path)
+        ctx = _news_text(sym, market, news) + events
         task = "corpus_macro" if len(ctx) > 2000 else "event_parse"
         g, why = None, None
         if phase == "fuse":          # pre 단계에서 받은 Gemini 믿음을 재사용한다(중복 호출 없음)
@@ -270,8 +339,8 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
                 except anip.AnipError:
                     g = None
         if g is None and not (phase == "fuse" and gemini_down_in_pre(pre_file, sym)):
-            g, why = _llm_belief(task, f"{sym} 뉴스·거시를 ANIP JSON 하나로만 낸다(model_family=gemini). 사전확률: {base}. 스키마: {_SCHEMA}\n{ctx}",
-                                 callers, sym, router)
+            g, why = _llm_belief(task, f"{sym} 뉴스·거시 방향 믿음({_BOTH})을 ANIP JSON 하나로만 낸다(model_family=gemini). 사전확률: {base}. 스키마: {_SCHEMA}\n{ctx}",
+                                 callers, sym, router, event_ids)
         if phase == "pre":
             try:
                 doc = common.load_json(pre_file, {}) or {}
@@ -291,9 +360,10 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
         notes.append("gemini:unconfigured")
     escalated = None
     if fused.get("ok") and fused.get("need_more_data") and use_llm and phase != "pre":      # JSD>0.35: 정확히 1회만 재질의
-        ctx = _news_text(sym, market, news)
+        events, event_ids = _corpus_block(sym, corpus_path)
+        ctx = _news_text(sym, market, news) + events
         extra, why = _llm_belief("event_parse", f"{sym}: 모델 가족 간 불일치(JSD={fused.get('jsd')}). 추가 사실로 ANIP JSON 하나만. 스키마: {_SCHEMA}\n{ctx}",
-                                 callers, sym, router)
+                                 callers, sym, router, event_ids)
         escalated = {"reason": f"jsd={fused.get('jsd')}>{belief_fusion.JSD_FLAG}", "ok": bool(extra), "why": why}
         if extra:
             beliefs.append(extra)
@@ -305,20 +375,25 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
             pass
     if not fused.get("ok"):
         return {"symbol": sym, "ok": False, "fused": fused, "beliefs": beliefs, "stress": [], "stress_multiplier": 0.0, "kelly": 0.0,
-                "escalated": escalated, "notes": notes, "published": False}
+                "escalated": escalated, "notes": notes, "published": False, "falsification_rule": rule}
     if unconfigured:          # 단일 가족 의견: 완만하게만 축소(줄이기만 한다)
         fused["size_multiplier"] = round(fused.get("size_multiplier", 0.0) * UNCONFIGURED_SHRINK, 5)
         fused["gemini_unconfigured"] = True
     attacker = _stress_attacker(callers, router) if use_llm and phase != "pre" else None
     stress_feats = {"tail_corr": max(0.0, (feats.get("corr_qqq", 0.0) - 0.6) / 0.4) * 0.5, "event_risk": min(1.0, feats.get("branching", 0.0) * 0.5)}
-    stress = belief_fusion.falsify(fused, attacker, stress_feats)
+    stress_feats.update(_micro_feats(sym))
+    side = belief_fusion.direction(fused)
+    stress = belief_fusion.falsify(fused, attacker, stress_feats, side)
     stm = belief_fusion.stress_multiplier(stress)
-    kelly = belief_fusion.kelly_fraction(fused, stm)
+    kelly = belief_fusion.kelly_fraction(fused, stm)          # 현물 주문 게이트가 보는 값은 롱 전용
+    fused["direction"] = side
+    fused["short_kelly"] = round(belief_fusion.kelly_fraction(fused, stm, side="SHORT"), 5) if side == "SHORT" else 0.0
     fused["ts_utc"] = anip.now_utc()
     if publish:
         anip_bus.publish(sym, beliefs, fused, stress, bus_path)
     return {"symbol": sym, "ok": True, "fused": fused, "beliefs": beliefs, "stress": stress, "stress_multiplier": round(stm, 5),
-            "kelly": round(kelly, 5), "escalated": escalated, "notes": notes, "published": bool(publish)}
+            "kelly": round(kelly, 5), "escalated": escalated, "notes": notes, "published": bool(publish),
+            "falsification_rule": rule}
 
 
 # ── 3. 여러 종목 + 브리프 ───────────────────────────────────────────────────
@@ -332,7 +407,9 @@ def brief_row(res: dict) -> dict:
     f = res.get("fused") or {}
     return {"p_up": f.get("p_up"), "expected_return_bps": f.get("expected_return_bps"), "jsd": f.get("jsd"),
             "size_multiplier": f.get("size_multiplier", 0.0), "stress_multiplier": res.get("stress_multiplier", 0.0), "kelly": res.get("kelly", 0.0),
-            "falsification_trigger": _trigger(res.get("beliefs") or []), "families_present": f.get("families_present", []),
+            "direction": f.get("direction", "FLAT"), "short_kelly": f.get("short_kelly", 0.0),
+            "falsification_trigger": _trigger(res.get("beliefs") or []), "falsification_rule": res.get("falsification_rule", {}),
+            "families_present": f.get("families_present", []),
             "escalated": bool(res.get("escalated")), "ok": bool(res.get("ok"))}
 
 

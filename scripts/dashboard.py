@@ -1,4 +1,7 @@
-"""스웜 관측소 v2: 관리자 2명만 들어가는 폐쇄형 관측 대시보드 (표준 라이브러리만 사용).
+"""Quant Trade Agent v2: 관리자 2명만 들어가는 폐쇄형 관측 대시보드.
+
+실행 서버는 FastAPI+Uvicorn+SSE(scripts/web_api/). 이 파일은 화면 자료를 만드는 build_* 와 실행 진입점이고,
+make_server() 는 표준 라이브러리만 쓰는 이전 서버(호환용)다.
 
 실행:  python scripts/dashboard.py            (http://127.0.0.1:8501, 외부 공개는 Tailscale/Cloudflare 가 이 포트를 전달)
        python scripts/dashboard.py --open     (브라우저 자동 열기)
@@ -67,6 +70,11 @@ STATIC_FILES = {
     "/icon.svg": ("icon.svg", "image/svg+xml"),
     "/vendor/lightweight-charts.js": ("vendor/lightweight-charts.standalone.production.js", "application/javascript; charset=utf-8"),
 }
+STATIC_FILES.update({f"/css/{n}.css": (f"css/{n}.css", "text/css; charset=utf-8") for n in ("tokens", "layout", "components")})
+STATIC_FILES.update({f"/{p}.js": (f"{p}.js", "application/javascript; charset=utf-8") for p in
+                     [f"js/{n}" for n in ("api", "store", "ui", "chart")]
+                     + [f"js/views/{n}" for n in ("desk", "market", "mesh", "research", "control")]})
+STATIC_FILES["/apple-touch-icon.png"] = ("apple-touch-icon.png", "image/png")
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,5}$")
 
 # ---------------------------------------------------------------- 에이전트 명부
@@ -638,10 +646,10 @@ def one_per_day(rows: list) -> list:
     return [by_day[k] for k in sorted(by_day)]
 
 
-def candle_rows(symbol: str, tf: str) -> tuple[list, str | None, str | None]:
+def candle_rows(symbol: str, tf: str, fetched: dict | None = None) -> tuple[list, str | None, str | None]:
     """토스 실시간 파일을 우선 쓰고, 아직 없으면 yfinance 파일(일봉·5분봉)로 대신한다. (rows, 출처, 기준시각)"""
     toss = _read_path(DATA / "toss" / f"{symbol}.json") or {}
-    yf = _read_path(DATA / "charts" / f"{symbol}.json") or {}
+    yf = fetched or _read_path(DATA / "charts" / f"{symbol}.json") or {}
     minutes = TIMEFRAMES[tf]
     if minutes:
         if toss.get("m1"):
@@ -665,12 +673,16 @@ def candle_rows(symbol: str, tf: str) -> tuple[list, str | None, str | None]:
     return rows, src, asof
 
 
-def build_chart(symbol: str, tf: str, view: str = "paper") -> dict | None:
+def build_chart(symbol: str, tf: str, view: str = "paper", fetch=None) -> dict | None:
     sym = valid_symbol(symbol)
     if not sym:
         return None
     tf = tf if tf in TIMEFRAMES else "d"
     rows, source, asof = candle_rows(sym, tf)
+    if not rows and fetch and tf != "m1":                # 저장된 봉이 없을 때만 그때 받아 온다
+        got = fetch(sym)
+        if got:
+            rows, source, asof = candle_rows(sym, tf, got)
     if not rows:
         return {"symbol": sym, "tf": tf, "candles": [], "volume": [], "lines": [], "markers": [], "ta": None, "source": None}
     intraday = TIMEFRAMES[tf] > 0
@@ -759,7 +771,24 @@ def build_news(symbol: str | None = None) -> dict:
     out["trends"] = [{"symbol": r["symbol"], "mentions": int(num(r.get("mentions"))), "prev": int(num(r.get("mentions_24h_ago"))),
                       "sources": [clip(s, 20) for s in (r.get("sources") or [])]}
                      for r in (tr.get("trending") or [])[:30] if isinstance(r, dict) and valid_symbol(r.get("symbol"))]
+    out["events"] = _corpus_events(sym)
     return out
+
+
+def _corpus_events(sym: str | None) -> list:
+    """data/event_corpus.json 의 최근 이벤트. 종목을 고르면 그 종목과 시장 전체(symbol 빈 값)만."""
+    doc = _read_path(DATA / "event_corpus.json")
+    events = doc.get("events") if isinstance(doc, dict) else None
+    want = (sym or "").replace("-", ".")
+    rows = []
+    for e in events if isinstance(events, list) else []:
+        if not isinstance(e, dict):
+            continue
+        s = str(e.get("symbol") or "").upper().replace("-", ".")
+        if want and s not in ("", want):
+            continue
+        rows.append({k: clip(e.get(k), 300 if k == "title" else 80) for k in ("event_id", "date", "source", "type", "symbol", "title")})
+    return sorted(rows, key=lambda r: r["date"], reverse=True)[:50]
 
 
 def build_journal(date: str | None) -> dict:
@@ -827,7 +856,7 @@ def full_version() -> str:
 # ---------------------------------------------------------------- HTTP
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-                               "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                               "connect-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
@@ -835,7 +864,7 @@ SECURITY_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
-COOKIE = "swarm_session"
+COOKIE = "qta_session"
 WRITE_PATHS = {"/api/login", "/api/logout", "/api/focus", "/api/command"}
 MAX_BODY = 2048
 
@@ -879,7 +908,9 @@ def scrub_secrets(obj, depth=0):
     if depth > 12:
         return None
     if isinstance(obj, dict):
-        return {k: scrub_secrets(v, depth + 1) for k, v in obj.items() if not SECRET_KEY_RE.search(str(k))}
+        # 'key' 는 값이 정해진 pod 이름일 때만 남긴다(그 밖의 key 는 비밀값으로 보고 지운다)
+        return {k: scrub_secrets(v, depth + 1) for k, v in obj.items()
+                if not SECRET_KEY_RE.search(str(k)) or (k == "key" and isinstance(v, str) and v in modes.PODS)}
     if isinstance(obj, list):
         return [scrub_secrets(v, depth + 1) for v in obj]
     return obj
@@ -950,8 +981,96 @@ def resolve_report(name) -> Path | None:
     return DATA / "reports" / name
 
 
+# ---------------------------------------------------------------- V4 Quant Trade Agent (읽기 전용)
+# 미리보기 HTML 은 스크립트·외부 자원 없이 샌드박스(고유 출처 없음)로만, 같은 출처의 iframe 안에서만 보인다.
+PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'"
+
+
+def resolve_preview(name) -> Path | None:
+    """기관 보고서 미리보기: 허용 목록에 있는 .html 만."""
+    p = resolve_report(name)
+    return p if p is not None and p.suffix == ".html" else None
+
+
+def build_doctor() -> dict:
+    """점검 결과(하위 프로세스에서 돈 doctor_v3 check 의 캐시). 존재 여부만 담고, 혹시 모를 비밀 필드는 지운다."""
+    try:
+        d = web_control.doctor_status()
+    except Exception:  # noqa: BLE001 - 점검 실패가 화면을 막지 않게
+        d = {"ts": None, "rows": None, "running": False, "error": "점검 상태를 읽지 못했습니다."}
+    rows = []
+    for r in (d.get("rows") or [])[:80]:
+        if isinstance(r, (list, tuple)) and len(r) >= 3:
+            level = str(r[0]) if str(r[0]) in ("PASS", "WARN", "ACTION") else "WARN"
+            rows.append({"level": level, "name": clip(r[1], 80), "detail": clip(r[2], 240)})
+    counts = {k: sum(1 for r in rows if r["level"] == k) for k in ("PASS", "WARN", "ACTION")}
+    return scrub_secrets({"ts": d.get("ts"), "running": bool(d.get("running")), "error": d.get("error"),
+                          "rows": rows, "counts": counts})
+
+
+def build_pods() -> dict:
+    """포드 목록·현재 포드·배분(pod_allocation.json)·거래소 범위·브로커 경로."""
+    pods = [{"key": k, "id": v["id"], "ko": v["ko"], "legacy": v["legacy"], "exchanges": list(v["exchanges"]),
+             "max_hold_days": v["max_hold_days"]} for k, v in sorted(modes.PODS.items(), key=lambda kv: kv[1]["id"])]
+    try:
+        current = modes.get_pod(DATA / "mode.json")
+    except Exception:  # noqa: BLE001
+        current = None
+    coverage: dict = {}
+    for p in pods:
+        for ex in p["exchanges"]:
+            coverage.setdefault(ex, []).append(p["key"])
+    alloc = _read_json_file(DATA / "pod_allocation.json")
+    alloc = alloc if isinstance(alloc, dict) else None
+    if alloc is not None:
+        w = alloc.get("weights") if isinstance(alloc.get("weights"), dict) else {}
+        weights = {}
+        for k, v in w.items():
+            try:
+                weights[str(k)[:20]] = max(0.0, float(v))
+            except (TypeError, ValueError):
+                continue
+        alloc = {"ts": alloc.get("ts"), "weights": weights, "cash": round(max(0.0, 1.0 - sum(weights.values())), 5),
+                 "regime": alloc.get("regime") if isinstance(alloc.get("regime"), dict) else {},
+                 "absorption": alloc.get("absorption"), "bocpd": alloc.get("bocpd"),
+                 "reasons": [clip(x, 200) for x in (alloc.get("reasons") or [])[:8]] if isinstance(alloc.get("reasons"), list) else []}
+    broker = None
+    try:
+        import broker_router
+        broker = broker_router.status()
+        # 대시보드 프로세스는 .env 를 읽지 않으므로 모의/실전 여부는 여기서 판단하지 않는다(장부·시스템 탭 기준).
+        for part in ("equities", "futures"):
+            if isinstance(broker.get(part), dict):
+                for k in ("paper", "can_send"):
+                    if k in broker[part]:
+                        broker[part][k] = None
+    except Exception:  # noqa: BLE001
+        broker = None
+    cme = None
+    try:
+        fut = build_futures("paper")
+        cme = fut.get("exposure_by_class") if isinstance(fut, dict) else None
+    except Exception:  # noqa: BLE001
+        cme = None
+    return scrub_secrets({"pods": pods, "current": current, "allocation": alloc, "coverage": coverage,
+                          "broker": broker, "cme_exposure": cme,
+                          "note": "포드 배분은 참고용 비중이며 주문 수량은 리스크 커널이 정합니다. 선물은 모의 장부만."})
+
+
+def build_co_dev() -> dict:
+    """AI 공동개발 현황(읽기 전용). 모듈이 없거나 읽지 못하면 빈 현황."""
+    try:
+        import ai_co_dev
+        out = ai_co_dev.public_status()
+        if not isinstance(out, dict):
+            raise TypeError
+    except Exception:  # noqa: BLE001 - 아직 없거나 깨져도 화면은 뜬다
+        out = {"running": False, "backlog": [], "progress": {"done": 0, "total": 0}, "recent_cycles": []}
+    return scrub_secrets(out)
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "SwarmObservatory/2.0"
+    server_version = "QuantTradeAgent/2.0"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -1111,6 +1230,25 @@ class Handler(BaseHTTPRequestHandler):
             elif q.get("download") == "1":
                 extra["Content-Disposition"] = f'attachment; filename="{rp.name}"'
             return self._send(200, body, REPORT_TYPES[rp.suffix], extra, head_only=head_only)
+        if path == "/api/report_preview":
+            from urllib.parse import unquote
+            rp = resolve_preview(unquote(q.get("name", "")))
+            if rp is None:
+                return self._json(404, {"error": "not_found"}, head_only=head_only)
+            try:
+                if rp.stat().st_size > MAX_REPORT_BYTES:
+                    return self._json(413, {"error": "too_large"}, head_only=head_only)
+                body = rp.read_bytes()
+            except OSError:
+                return self._json(404, {"error": "not_found"}, head_only=head_only)
+            extra = {"Content-Security-Policy": PREVIEW_CSP, "X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"}
+            return self._send(200, body, "text/html; charset=utf-8", extra, head_only=head_only)
+        if path == "/api/doctor":
+            return self._json(200, build_doctor(), head_only=head_only)
+        if path == "/api/pods":
+            return self._json(200, build_pods(), head_only=head_only)
+        if path == "/api/co_dev":
+            return self._json(200, build_co_dev(), head_only=head_only)
         if path == "/api/job":
             return self._json(200, web_control.job_status(), head_only=head_only)
         return self._json(404, {"error": "not_found"}, head_only=head_only)
@@ -1130,7 +1268,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(405, b"read-only dashboard", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
         host = (self.headers.get("Host") or "").lower()
         origin = self.headers.get("Origin")
-        if self.headers.get("X-Swarm") != "1" or (origin and urlsplit(origin).netloc.lower() != host):
+        if "1" not in (self.headers.get("X-QTA"), self.headers.get("X-Swarm")) or (origin and urlsplit(origin).netloc.lower() != host):
             return self._json(403, {"error": "csrf"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -1194,28 +1332,33 @@ def make_server(port: int = DEFAULT_PORT, auth_required: bool = True, admins_pat
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="스웜 관측소 v2 (관리자 전용 관측 대시보드)")
+    ap = argparse.ArgumentParser(description="Quant Trade Agent v2 (관리자 전용 관측 대시보드)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--no-login", action="store_true", help="이 맥에서 직접 연 접속은 로그인 생략 (프록시·원격은 계속 로그인)")
     ap.add_argument("--open", action="store_true", help="브라우저 자동 열기")
     args = ap.parse_args(argv)
     try:
-        server = make_server(args.port, auth_required=not args.no_login)
+        from web_api import app as web
+    except ImportError as e:
+        print(f"웹 서버 패키지가 없습니다({e.name}). 실행하세요: .venv/bin/python -m pip install -r requirements.txt")
+        return 1
+    try:
+        sock = web.bind(args.port)
     except OSError as e:
         print(f"포트 {args.port} 를 열 수 없습니다: {e}\n다른 포트로 실행하세요: python scripts/dashboard.py --port 8502")
         return 1
     if not dashboard_auth.load_admins():
         print("관리자 계정이 아직 없습니다. 다른 터미널에서: python scripts/dashboard_auth.py add 아이디")
     url = f"http://127.0.0.1:{args.port}"
-    print(f"스웜 관측소가 열렸습니다 → {url}  (로그인 필요 · 직접 주문 입력 없음 · 끄려면 Ctrl+C)")
+    print(f"Quant Trade Agent 가 열렸습니다 → {url}  (로그인 필요 · 직접 주문 입력 없음 · 끄려면 Ctrl+C)", flush=True)
     if args.open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
-        server.serve_forever()
+        web.make_uvicorn(web.create_app(auth_required=not args.no_login)).run(sockets=[sock])
     except KeyboardInterrupt:
         print("\n종료합니다.")
     finally:
-        server.server_close()
+        sock.close()
     return 0
 
 

@@ -95,7 +95,7 @@ def test_catalyst_tags_and_nasdaq_filter():
             {"symbol": "NYSE", "exchange": "NYQ", "regularMarketPrice": 20, "regularMarketVolume": 5e6},
             {"symbol": "PENY", "exchange": "NCM", "regularMarketPrice": 0.5, "regularMarketVolume": 9e9}]}
     mv = catalyst_scan.movers(screen)
-    assert [m["symbol"] for m in mv] == ["ABCD"]
+    assert [m["symbol"] for m in mv] == ["ABCD", "NYSE"]      # NYSE 상장도 포함, 저가주는 제외
     text = catalyst_scan.run(lambda s: {"news": [{"src": "Yahoo", "title": "Acme beats and raises outlook"}],
                                         "community": [{"src": "StockTwits", "title": "rumor of takeover bid"}]}, mv)
     assert "ABCD" in text and "호재" in text and "확인 안 됨" in text

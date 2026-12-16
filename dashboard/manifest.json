@@ -1,9 +1,14 @@
 {
-  "name": "스웜 관측소",
-  "short_name": "스웜데스크",
+  "name": "Quant Trade Agent",
+  "short_name": "Quant Agent",
+  "lang": "ko",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#07090d",
-  "theme_color": "#07090d",
-  "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {"src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"},
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
 }

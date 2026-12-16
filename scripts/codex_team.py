@@ -26,7 +26,7 @@ import antigravity_team as ag  # noqa: E402  (서류 지시문·정제·병합�
 from common import DATA, load_json, save_json  # noqa: E402
 
 BUNDLED = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
-SANDBOX = Path.home() / "Library" / "Caches" / "swarm-codex"
+SANDBOX = Path.home() / "Library" / "Caches" / "qta-codex"
 MIN_GAP = 3 * 3600
 OFF = ("shell_tool", "unified_exec", "plugins", "apps", "browser_use", "browser_use_external", "browser_use_full_cdp_access",
        "computer_use", "image_generation", "hooks", "multi_agent", "goals", "skill_search")

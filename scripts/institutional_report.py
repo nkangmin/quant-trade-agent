@@ -3,7 +3,8 @@
 
   python scripts/institutional_report.py daily|weekly|monthly [--date YYYY-MM-DD] [--mode paper|live] [--narrative] [--no-send]
 
-입력이 없으면 '자료 없음', 표본이 모자라면 '산출불가' 로 적는다. 지어내지 않는다.
+시장·텔레메트리 입력이 없으면 '자료 없음', 운용 이력(순자산 2일·체결)이 아직 없어 쌓이지 않은 운용 기록은 '미집계(운영 전)', SPY 기록이 아직 없으면 '미집계(SPY 기록 전)',
+보유·체결이 없으면 '보유 없음'·'체결 없음', 표본이 모자라면 '산출불가' 로 적는다. 지어내지 않는다.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import telemetry as telemetry_mod  # noqa: E402
 import xlsx_writer  # noqa: E402
 
 log = logging.getLogger("institutional_report")
@@ -28,12 +30,18 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 MIN_DAYS = 60
 LOSS_BUDGET = 0.028
-NA = "자료 없음"
+NA_MISSING = "자료 없음"            # 있어야 할 입력이 없다
+NA_PREOP = "미집계(운영 전)"        # 운용 이력이 없어 아직 쌓이지 않은 기록(시장 자료에는 쓰지 않는다)
+NA = NA_MISSING
+NA_SPY = "미집계(SPY 기록 전)"
+NO_HOLD = "보유 없음"
+NO_FILL = "체결 없음"
+CME_CLASSES = (("equity_index", "주가지수"), ("metals", "금속"), ("energy", "에너지"), ("rates", "금리"))
 NC = "산출불가"
 UNATTR = "미귀속"
 SECTIONS = ["운용 총평", "성과·벤치마크", "성과 귀속", "리스크·꼬리", "국면·물리·통계",
-            "AI 인지 텔레메트리", "포지션·매매 매트릭스", "거버넌스·한계"]
-SHEETS = ["표지", "총평", "성과", "귀속", "리스크", "국면", "AI텔레메트리", "포지션", "거버넌스"]
+            "AI 인지 텔레메트리", "포지션·매매 매트릭스", "거버넌스·한계", "TCA·포드귀속"]
+SHEETS = ["표지", "총평", "성과", "귀속", "리스크", "국면", "AI텔레메트리", "포지션", "거버넌스", "TCA·포드귀속"]
 REGIME_CAP = {"BULL": 80, "OVERHEATED": 50, "SIDEWAYS": 60, "BEAR_CRASH": 20}
 
 
@@ -66,6 +74,38 @@ def _vix_text(v) -> str:
     if p is not None:
         ex.append(f"1년 백분위 {num(p * 100 if 0 <= p <= 1 else p, 0)}%")
     return t + (f" ({', '.join(ex)})" if ex else "")
+
+
+def _known_posterior(rp) -> dict:
+    """균등 확률은 텔레메트리의 '모름' 표시이므로 빈 dict 로 돌린다."""
+    if not isinstance(rp, dict) or not rp:
+        return {}
+    vals = [_f(v) for v in rp.values()]
+    if len(vals) > 1 and all(v is not None and abs(v - 1 / len(vals)) < 1e-9 for v in vals):
+        return {}
+    return rp
+
+
+def _empty(d) -> str:
+    """운용 기록 항목이 비었을 때의 표시: 운용 전이면 미집계, 운용 중이면 자료 없음."""
+    return NA_PREOP if d["perf"].get("n_days", 0) < 1 and not d["trades"].get("n_trades") else NA_MISSING
+
+
+def _bench_empty(d, name) -> str:
+    """벤치마크 비교가 비었을 때의 표시. 운용 중인데 SPY 기록만 없으면 따로 적는다."""
+    e = _empty(d)
+    return NA_SPY if name == "SPY" and e != NA_PREOP else e
+
+
+def _cme_exposure(state: dict):
+    """장부의 CME 선물 자산군별 명목 노출($). 장부가 없거나 계산할 수 없으면 None."""
+    if not state:
+        return None
+    try:
+        import futures_book
+        return futures_book.exposure_by_class(state.get("futures") or [], state.get("futures_prices") or {})
+    except Exception:       # noqa: BLE001
+        return None
 
 
 def _clean(o):
@@ -227,7 +267,7 @@ def _pnl_bridge(trades, pos_rows, nav0) -> dict:
 
 
 def build_daily(date, state, nav, trades=None, benchmarks=None, telemetry=None, anip=None, mode="paper",
-                integrity=None, regime_vix=None) -> dict:
+                integrity=None, regime_vix=None, extras=None) -> dict:
     """nav: [{date,equity}|float] 일별 순자산(수수료 차감 후). benchmarks: {QQQ,SPY,shadow: 일수익률 리스트(nav 수익률과 같은 날짜 정렬)}."""
     state, telemetry, anip, benchmarks = state or {}, telemetry or {}, anip or {}, benchmarks or {}
     p = perf_metrics(nav, date)
@@ -301,7 +341,15 @@ def build_daily(date, state, nav, trades=None, benchmarks=None, telemetry=None, 
     d["anip"] = anip
     d["regime_vix"] = regime_vix if regime_vix is not None else telemetry.get("vix")
     d["integrity"] = integrity
+    d["cme_exposure"] = _cme_exposure(state)
     d["state_flags"] = {"emergency_halt": bool(state.get("emergency_halt")), "cash": _f(state.get("cash_usd"))}
+    x = extras or {}
+    d["by_pod"] = telemetry_mod.attribution("pod", trades, positions, prices)
+    d["by_model_family"] = telemetry_mod.attribution("model_family", trades, positions, prices)
+    d["tca_summary"] = telemetry_mod.tca_summary(x.get("tca_rows"))
+    d["microstructure_summary"] = x.get("microstructure_summary") or telemetry.get("microstructure_summary") or {}
+    d["alpha_dsl_stats"] = x.get("alpha_dsl_stats") or telemetry.get("alpha_dsl_stats") or {}
+    d["watchdog_alerts"] = x.get("watchdog_alerts")
     d["summary"] = _summary(d)
     return _clean(d)
 
@@ -333,7 +381,9 @@ def _sections(d) -> list[tuple[str, list]]:
     p, t, tel, an = d["perf"], d["trades"], d.get("telemetry") or {}, d.get("anip") or {}
     b = d["benchmarks"]
     pb = d.get("pnl_bridge") or {}
-    ex = lambda k: pct(b[k]["excess"]) if b[k]["excess"] is not None else NA  # noqa: E731
+    empty = _empty(d)
+    ex = lambda k: pct(b[k]["excess"]) if b[k]["excess"] is not None else _bench_empty(d, k)  # noqa: E731
+    bc = lambda k: pct(b[k]["cum"]) if b[k]["cum"] is not None else _bench_empty(d, k)  # noqa: E731
     out = []
     out.append((SECTIONS[0], [_para(d["summary"])] + _narrative_blocks(d)))
     out.append((SECTIONS[1], [_tbl(["지표", "값"], [
@@ -342,13 +392,15 @@ def _sections(d) -> list[tuple[str, list]]:
         ["순자산 누적(NAV 기준)", pct(p.get("cum"))],
         ["총수익(원장·수수료 전)", pct(pb.get("gross_pct"))], ["순수익(원장·수수료 후)", pct(pb.get("net_pct"))],
         ["실현손익 / 미실현 / 수수료", f"{usd(pb.get('realized'))} / {usd(pb.get('unrealized'))} / {usd(pb.get('fees'))}"],
-        ["QQQ 대비 초과수익", ex("QQQ")], ["SPY 대비 초과수익", ex("SPY")], ["규칙만 대비 초과수익", ex("shadow")]])]))
+        ["QQQ 누적(벤치마크)", bc("QQQ")], ["SPY 누적(벤치마크)", bc("SPY")],
+        ["QQQ 대비 초과수익", ex("QQQ")],["SPY 대비 초과수익", ex("SPY")], ["규칙만 대비 초과수익", ex("shadow")]])]))
     at = d["attribution"]
+    no_rows = NO_HOLD if t.get("n_trades") else NO_FILL
     mk = at.get("market")
     blocks = [_para(pb["note"])] if pb.get("note") else []
     blocks.append(_para(f"시장 베타 회귀({mk['benchmark']}): β {num(mk['beta'])}, 일 알파 {pct(mk['alpha_daily'], 3)}, R² {num(mk['r2'])}" if mk else "시장 베타 회귀: 표본(10일 미만) 또는 벤치마크 부족으로 산출불가"))
-    blocks.append(_tbl(["종목", "기여 손익(USD)"], [[k, usd(v)] for k, v in sorted(at["by_symbol"].items())] or [[NA, ""]]))
-    blocks.append(_tbl(["모델 가족", "기여 손익(USD)"], [[k, usd(v)] for k, v in sorted(at["by_family"].items())] or [[NA, ""]]))
+    blocks.append(_tbl(["종목", "기여 손익(USD)"], [[k, usd(v)] for k, v in sorted(at["by_symbol"].items())] or [[no_rows, ""]]))
+    blocks.append(_tbl(["모델 가족", "기여 손익(USD)"], [[k, usd(v)] for k, v in sorted(at["by_family"].items())] or [[no_rows, ""]]))
     out.append((SECTIONS[2], blocks))
     evt = p.get("evt")
     out.append((SECTIONS[3], [_tbl(["지표", "값"], [
@@ -360,15 +412,19 @@ def _sections(d) -> list[tuple[str, list]]:
         ["Profit Factor", num(t.get("profit_factor"))], ["Payoff", num(t.get("payoff"))], ["주식 비중", pct(d.get("exposure"), 1, False)]]),
         _tbl(["시장 충격", f"추정 손익({d['stress']['basis']})", "USD"],
              [[pct(r["shock"], 0), pct(r["pnl_pct"]), usd(r["pnl_usd"])] for r in d["stress"]["rows"]])]))
-    rp = tel.get("regime_posterior") or {}
+    rp = _known_posterior(tel.get("regime_posterior"))
     rmt = tel.get("rmt") or {}
     te = tel.get("transfer_entropy")
+    if isinstance(te, dict) and "links" in te and not te["links"]:
+        te = None                                           # 연결이 하나도 없으면 자료 없음
     reg_rows = [["HMM 국면 확률", ", ".join(f"{k} {pct(v, 1, False)}" for k, v in sorted(rp.items(), key=lambda kv: -(_f(kv[1]) or 0))) if rp else NA],
                 ["VIX", _vix_text(d.get("regime_vix"))],
                 ["흡수비(absorption ratio)", num(rmt.get("absorption_ratio"), 3) if _f(rmt.get("absorption_ratio")) is not None else NA],
                 ["유효 순위(effective rank)", num(rmt.get("effective_rank")) if _f(rmt.get("effective_rank")) is not None else NA],
                 ["순열 엔트로피", num(tel.get("permutation_entropy"), 3) if _f(tel.get("permutation_entropy")) is not None else NA],
-                ["Transfer Entropy 주도 흐름", (te if isinstance(te, str) else json.dumps(te, ensure_ascii=False)) if te else NA]]
+                ["Transfer Entropy 주도 흐름", (te if isinstance(te, str) else json.dumps(te, ensure_ascii=False)) if te else NA],
+                ["기간구조(단기/3개월 변동성)", num(tel.get("vix_term_ratio"), 3) if _f(tel.get("vix_term_ratio")) is not None else NA],
+                ["변화점 확률(BOCPD)", pct(tel.get("bocpd_change_prob"), 1, False) if _f(tel.get("bocpd_change_prob")) is not None else NA]]
     out.append((SECTIONS[4], [_tbl(["항목", "값"], reg_rows)]))
     hyp = tel.get("hypotheses") or {}
     ms = tel.get("model_scores") or {}
@@ -378,26 +434,27 @@ def _sections(d) -> list[tuple[str, list]]:
     vetoes = tel.get("vetoes_today") or []
     jbs = tel.get("jsd_by_symbol") or {}
     tele = [_tbl(["항목", "값"], [
-        ["가설 생성/기각/통과", " / ".join(str(hyp.get(k, NA)) for k in ("generated", "rejected", "passed")) if hyp else NA],
-        ["그림자/승격", f"{hyp.get('shadow', NA)} / {hyp.get('promoted', NA)}" if hyp else NA],
-        ["Claude–Gemini JSD 평균", num(tel.get("jsd_mean"), 3) if _f(tel.get("jsd_mean")) is not None else NA],
-        ["종목별 JSD", ", ".join(f"{k} {num(v, 3)}" for k, v in sorted(jbs.items())) if jbs else NA],
-        ["반증으로 축소된 주문(스트레스 승수<1)", ", ".join(reduced) or "없음" if syms else NA],
-        ["반증으로 거부된 주문(켈리≤0)", ", ".join(refused) or "없음" if syms else NA],
-        ["VETO 내역", "; ".join(str(v) for v in vetoes) if vetoes else ("없음" if tel else NA)],
-        ["LLM 사용량", json.dumps(tel.get("llm_usage"), ensure_ascii=False) if tel.get("llm_usage") else NA]])]
+        ["가설 생성/기각/통과", " / ".join(str(hyp.get(k, NA)) for k in ("generated", "rejected", "passed")) if hyp else empty],
+        ["그림자/승격", f"{hyp.get('shadow', NA)} / {hyp.get('promoted', NA)}" if hyp else empty],
+        ["Claude–Gemini JSD 평균", num(tel.get("jsd_mean"), 3) if _f(tel.get("jsd_mean")) is not None and tel.get("jsd_by_symbol") != {} else empty],
+        ["종목별 JSD", ", ".join(f"{k} {num(v, 3)}" for k, v in sorted(jbs.items())) if jbs else empty],
+        ["반증으로 축소된 주문(스트레스 승수<1)", ", ".join(reduced) or "없음" if syms else empty],
+        ["반증으로 거부된 주문(켈리≤0)", ", ".join(refused) or "없음" if syms else empty],
+        ["VETO 내역", "; ".join(str(v) for v in vetoes) if vetoes else ("없음" if tel else empty)],
+        ["LLM 사용량", json.dumps(tel.get("llm_usage"), ensure_ascii=False) if tel.get("llm_usage") else empty]])]
     if ms:
         tele.append(_tbl(["모델 가족", "Brier", "LogLoss", "BSS", "n"],
                          [[k, num(v.get("brier"), 4), num(v.get("logloss"), 4), num(v.get("bss"), 3), str(v.get("n", NA))] for k, v in sorted(ms.items())]))
     else:
-        tele.append(_para("모델 교정(Brier) 자료 없음"))
+        tele.append(_para(f"모델 교정(Brier) {empty}"))
     out.append((SECTIONS[5], tele))
     pr = d["positions"]
     pos_tbl = _tbl(["종목", "비중", "위험기여도", "진입", "현재", "손절", "목표", "손익비", "평가손익", "가설 무효화 조건"],
                    [[x["symbol"], pct(x["weight"], 1, False), pct(x["risk_contrib"], 1, False) if x["risk_contrib"] is not None else NC,
                      usd(x["entry"]), usd(x["last"]), usd(x["stop"]) if x["stop"] else NA, usd(x["target"]) if x["target"] else NA,
-                     num(x["rr"]) if x["rr"] is not None else NA, usd(x["pnl"]), x["falsification"]] for x in pr] or [[NA] + [""] * 9])
-    blk = [pos_tbl]
+                     num(x["rr"]) if x["rr"] is not None else NA, usd(x["pnl"]), x["falsification"]] for x in pr] or [[NO_HOLD] + [""] * 9])
+    cme = d.get("cme_exposure")
+    blk = [pos_tbl, _tbl(["CME 선물 자산군", "명목 노출(USD)"], [[ko, usd(cme.get(k))] for k, ko in CME_CLASSES] if cme else [[NA, ""]])]
     if pr and not all(x["vol_known"] for x in pr):
         blk.append(_para("일부 종목의 변동성 자료가 없어 위험기여도는 해당 종목을 변동성 1로 두고 비중 기준으로 정규화한 값입니다."))
     out.append((SECTIONS[6], blk))
@@ -415,7 +472,43 @@ def _sections(d) -> list[tuple[str, list]]:
         gov.append(_para("비상 정지(emergency_halt)가 활성 상태이며 모든 주문이 거부됩니다."))
     gov += _narrative_fallback_blocks(d)
     out.append((SECTIONS[7], gov))
+    out.append((SECTIONS[8], _v5_blocks(d, empty)))
     return out
+
+
+def _v5_blocks(d, empty) -> list:
+    """TCA·포드귀속(일·주·월 공용). empty: 운용 기록이 아직 없을 때의 표시."""
+    def opt(v, fmt=num, none=NC):
+        return none if _f(v) is None else fmt(v)
+
+    blocks = []
+    for label, key in (("포드", "by_pod"), ("모델 가족", "by_model_family")):
+        g = d.get(key) or {}
+        rows = [[k, str(v["n_trades"]), str(v["n_closed"]), opt(v["realized_pnl"], usd, "청산 없음"), opt(v["fees"], usd, "기록 없음"),
+                 str(v["n_positions"]), opt(v["unrealized_pnl"], usd, NC if v["n_positions"] else NO_HOLD)] for k, v in sorted(g.items())]
+        blocks.append(_tbl([label, "체결", "청산", "실현손익", "수수료", "보유 종목", "평가손익"], rows or [[NO_FILL, "", "", "", "", NO_HOLD, ""]]))
+    tc = d.get("tca_summary") or {}
+    if tc.get("n"):
+        a = tc["avg"]
+        blocks.append(_tbl(["TCA 항목(단순 평균)", "bps"], [["체결 건수", str(tc["n"])]] + [[ko, opt(a.get(k))] for k, ko in
+                      (("delay_bps", "지연"), ("spread_bps", "스프레드"), ("impact_bps", "시장 충격"), ("timing_bps", "타이밍"), ("total_tca_bps", "총비용"))]))
+        for label, key in (("포드", "by_pod"), ("모델 가족", "by_model_family")):
+            blocks.append(_tbl([f"TCA {label}", "건수", "총비용(bps)"], [[k, str(v["n"]), opt(v["total_tca_bps"])] for k, v in sorted(tc[key].items())]))
+    else:
+        blocks.append(_tbl(["TCA", "값"], [["체결 비용", NO_FILL]]))
+    syms = (d.get("microstructure_summary") or {}).get("symbols") or {}
+    blocks.append(_tbl(["미시구조 종목", "스프레드(bps)", "OBI L5", "VPIN", "마이크로프라이스 엣지(bps)", "유동성 절벽", "산출 시각"],
+                       [[k, opt(v.get("spread_bps"), none=NA), opt(v.get("obi_l5"), none=NA), opt(v.get("vpin"), none=NA), opt(v.get("microprice_edge_bps"), none=NA),
+                         {True: "예", False: "아니오"}.get(v.get("liquidity_cliff"), NA), str(v.get("asof") or NA)] for k, v in sorted(syms.items())]
+                       or [[NA] + [""] * 6]))
+    dsl = d.get("alpha_dsl_stats") or {}
+    blocks.append(_tbl(["알파 DSL 항목", "값"], [[str(k), json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)] for k, v in dsl.items()]
+                       or [[empty, ""]]))
+    al = d.get("watchdog_alerts")
+    none_row = [NA_PREOP if al is None else "경보 없음", "", "", "", ""]
+    blocks.append(_tbl(["감시 경보 시각", "종목", "종류", "사유", "조치"],
+                       [[str(a.get(k) or "") for k in ("ts", "symbol", "kind", "reason", "action")] for a in (al or [])[-20:]] or [none_row]))
+    return blocks
 
 
 def _cover(d):
@@ -581,11 +674,12 @@ def render_html(d) -> str:
     kp = [("순자산 NAV", usd(p.get("nav")), ""), ("전일 대비", pct(p.get("day")) if p.get("day") is not None else NA, _tone(p.get("day"))),
           ("누적", pct(p.get("cum")) if p.get("cum") is not None else NA, _tone(p.get("cum"))),
           ("최대 낙폭", pct(p.get("mdd")) if p.get("mdd") is not None else NA, "neg" if (p.get("mdd") or 0) < 0 else ""),
-          ("Sharpe", num(p.get("sharpe")), ""), ("QQQ 대비", pct(b["QQQ"]["excess"]) if b["QQQ"]["excess"] is not None else NA, _tone(b["QQQ"]["excess"])),
+          ("Sharpe", num(p.get("sharpe")), ""), ("QQQ 대비", pct(b["QQQ"]["excess"]) if b["QQQ"]["excess"] is not None else _bench_empty(d, "QQQ"), _tone(b["QQQ"]["excess"])),
+          ("SPY 대비", pct(b["SPY"]["excess"]) if b["SPY"]["excess"] is not None else _bench_empty(d, "SPY"), _tone(b["SPY"]["excess"])),
           ("손실 예산 소진", pct(p.get("loss_budget_used"), 1, False) if p.get("loss_budget_used") is not None else NA, ""),
           ("주식 비중", pct(d.get("exposure"), 1, False), "")]
     ser = d.get("series") or {}
-    rp = (d.get("telemetry") or {}).get("regime_posterior") or {}
+    rp = _known_posterior((d.get("telemetry") or {}).get("regime_posterior"))
     charts = [("자산곡선(순자산)", _svg_line(ser.get("equity"), "NAV", usd)), ("낙폭(고점 대비)", _svg_line(ser.get("dd"), "낙폭", pct, area=True)),
               ("HMM 국면 확률", _svg_hbars(sorted(rp.items(), key=lambda kv: -(_f(kv[1]) or 0)), "국면 확률"))]
     return _html_doc(f"일일 운용 보고서 {d['date']}", _cover(d), _sections(d), kp, charts)
@@ -614,7 +708,7 @@ def render_telegram(d) -> str:
     L = [f"[{d['book']}] {d['date']} 일일 보고 (USD)",
          f"NAV {usd(p.get('nav'))} / 전일 대비 {pct(p.get('day')) if p.get('day') is not None else NA}",
          f"누적 {pct(p.get('cum')) if p.get('cum') is not None else NA} / YTD {pct(p.get('ytd')) if p.get('ytd') is not None else NA}",
-         f"QQQ 대비 {pct(b['QQQ']['excess']) if b['QQQ']['excess'] is not None else NA}",
+         f"QQQ 대비 {pct(b['QQQ']['excess']) if b['QQQ']['excess'] is not None else _bench_empty(d, 'QQQ')} / SPY 대비 {pct(b['SPY']['excess']) if b['SPY']['excess'] is not None else _bench_empty(d, 'SPY')}",
          f"Sharpe {num(p.get('sharpe'))} / MDD {pct(p.get('mdd')) if p.get('mdd') is not None else NA}",
          f"손실 예산 소진 {pct(p.get('loss_budget_used'), 1, False) if p.get('loss_budget_used') is not None else NA}",
          f"승률 {pct(t.get('win_rate'), 1, False) if t.get('win_rate') is not None else NC} / PF {num(t.get('profit_factor'))}",
@@ -636,7 +730,7 @@ def write_all(d, outdir=None) -> dict:
 
 
 # ---------------------------------------------------------------- 주간·월간
-def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, days):
+def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, days, trades=None, extras=None):
     pairs = _nav_pairs(nav)
     seg = pairs[-(days + 1):]
     p = perf_metrics([{"date": a, "equity": b} for a, b in seg], date) if len(seg) >= 2 else {"n_days": 0}
@@ -652,7 +746,7 @@ def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, d
     rh = regime_history or []
     rows, last, trans, chart_rows, dwell = [], None, 0, [], {}
     for r in rh:
-        post = r.get("regime_posterior") or {}
+        post = _known_posterior(r.get("regime_posterior"))
         if post:
             top = max(post.items(), key=lambda kv: _f(kv[1]) or 0)[0]
             rows.append([str(r.get("date", "")), top, pct(post[top], 1, False)])
@@ -683,7 +777,7 @@ def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, d
                             "개선" if ser[-1] < ser[0] else ("악화" if ser[-1] > ser[0] else "동일")])
         sec.append(("모델 교정 추이(Brier)", [_tbl(["모델 가족", "기간 초", "기간 말", "최소", "최대", "관측일수", "추이"], rws)] if rws else [_para(NA)]))
     else:
-        sec.append(("모델 교정 추이(Brier)", [_para(NA)]))
+        sec.append(("모델 교정 추이(Brier)", [_para(NA_PREOP if not p["n_days"] else NA)]))
     cap = REGIME_CAP.get(last) if last else None
     budget = [["일 손실 예산", "-2.8% (고정)"], ["일 전량 정리선", "-2.5% (고정)"],
               ["국면 주식 상한", f"{last} {cap}%" if cap else NA]]
@@ -694,20 +788,33 @@ def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, d
         sec.append(("거버넌스·한계", [_para(f"표본 경고: 거래일 {p['n_days']}일(기간 기준)로 통계 지표의 신뢰도가 낮습니다. 수익은 보장되지 않습니다.")]))
     else:
         sec.append(("거버넌스·한계", [_para("수익은 보장되지 않으며 생존편향·추정 한계가 있습니다.")]))
+    # 기간 귀속·TCA: 기준일(구간 첫 종가) 다음부터 date 까지. 이력이 없으면 date 까지 전부.
+    start = seg[0][0] if len(seg) >= 2 else ""
+
+    def within(rows, key):
+        return [r for r in rows or [] if start < str(r.get(key, ""))[:10] <= str(date)]
+
+    x = extras or {}
+    tr = within(trades, "date")
+    v5 = {"by_pod": telemetry_mod.attribution("pod", tr), "by_model_family": telemetry_mod.attribution("model_family", tr),
+          "tca_summary": telemetry_mod.tca_summary(within(x.get("tca_rows"), "ts")),
+          "microstructure_summary": x.get("microstructure_summary") or {}, "alpha_dsl_stats": x.get("alpha_dsl_stats") or {},
+          "watchdog_alerts": None if x.get("watchdog_alerts") is None else within(x["watchdog_alerts"], "ts")}
+    sec.insert(len(sec) - 1, (SECTIONS[8], _v5_blocks(v5, NA_PREOP if not p["n_days"] and not tr else NA)))
     series = {"dates": [x[0] for x in seg], "equity": [x[1] for x in seg]}
     if seg:
         ev = np.array(series["equity"])
         series["dd"] = [float(x) for x in ev / np.maximum.accumulate(ev) - 1]
     return _clean({"kind": kind, "date": str(date), "title": f"{title} {date}", "metrics": {k: v for k, v in p.items() if k not in ("returns", "dates")},
-                   "sections": sec, "series": series, "regime_rows": [list(x) for x in chart_rows], "regime_transitions": trans})
+                   **v5, "sections": sec, "series": series, "regime_rows": [list(x) for x in chart_rows], "regime_transitions": trans})
 
 
-def build_weekly_memo(date, nav, regime_history=None, alpha=None, calib_history=None, benchmarks=None) -> dict:
-    return _period("weekly", date, nav, regime_history, alpha, calib_history, benchmarks, 5)
+def build_weekly_memo(date, nav, regime_history=None, alpha=None, calib_history=None, benchmarks=None, trades=None, extras=None) -> dict:
+    return _period("weekly", date, nav, regime_history, alpha, calib_history, benchmarks, 5, trades, extras)
 
 
-def build_monthly_letter(date, nav, regime_history=None, alpha=None, calib_history=None, benchmarks=None) -> dict:
-    return _period("monthly", date, nav, regime_history, alpha, calib_history, benchmarks, 21)
+def build_monthly_letter(date, nav, regime_history=None, alpha=None, calib_history=None, benchmarks=None, trades=None, extras=None) -> dict:
+    return _period("monthly", date, nav, regime_history, alpha, calib_history, benchmarks, 21, trades, extras)
 
 
 def render_period_markdown(m) -> str:
@@ -905,7 +1012,7 @@ def _inputs(date, mode):
     def rets(key):
         v = [_f(r.get(key)) for r in rows]
         return [v[i] / v[i - 1] - 1 if v[i] and v[i - 1] else None for i in range(1, len(v))]
-    bm = {"QQQ": rets("qqq"), "SPY": rets("spy"), "shadow": rets("rules")}   # 구 행에 spy 가 없으면 None → SPY 비교는 '자료 없음'
+    bm = {"QQQ": rets("qqq"), "SPY": rets("spy"), "shadow": rets("rules")}   # 구 행에 spy 가 없으면 None → SPY 비교는 '미집계(SPY 기록 전)'
     trades = []
     try:
         for ln in (DATA / "trade_log.jsonl").read_text(encoding="utf-8").splitlines():
@@ -955,7 +1062,8 @@ def _build_daily_report(date, mode, narrative, router, outdir):
     nav, bm, trades = _inputs(date, mode)
     path = DATA / ("portfolio_state_live.json" if mode == "live" else "portfolio_state.json")
     state = common.load_state(path)
-    d = build_daily(date, state, nav, trades, bm, _load(DATA / "telemetry.json", {}), _load(DATA / "anip_bus" / "latest.json", {}), mode, _load(DATA / "integrity.json"))
+    d = build_daily(date, state, nav, trades, bm, _load(DATA / "telemetry.json", {}), _load(DATA / "anip_bus" / "latest.json", {}), mode, _load(DATA / "integrity.json"),
+                    extras=telemetry_mod.v5_inputs(DATA, date))
     if narrative:
         apply_narrative(d, router)
     files = write_all(d, outdir)
@@ -963,7 +1071,7 @@ def _build_daily_report(date, mode, narrative, router, outdir):
 
 
 def _build_period_report(kind, date, mode, narrative, router, outdir):
-    nav, bm, _ = _inputs(date, mode)
+    nav, bm, trades = _inputs(date, mode)
     days = 5 if kind == "weekly" else 21
     hist = _history(date)
     tel = _load(DATA / "telemetry.json", {}) or {}
@@ -974,7 +1082,7 @@ def _build_period_report(kind, date, mode, narrative, router, outdir):
     if not cal and tel.get("model_scores"):
         cal = [dict(tel, date=date)]
     alpha = tel.get("hypotheses") or next((r["hypotheses"] for r in reversed(hist) if r.get("hypotheses")), None)
-    m = (build_weekly_memo if kind == "weekly" else build_monthly_letter)(date, nav, reg, alpha, cal, bm)
+    m = (build_weekly_memo if kind == "weekly" else build_monthly_letter)(date, nav, reg, alpha, cal, bm, trades, telemetry_mod.v5_inputs(DATA, date))
     if narrative:
         apply_narrative(m, router)
     out = Path(outdir) if outdir else DATA / "reports"

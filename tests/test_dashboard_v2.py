@@ -34,7 +34,7 @@ def call(port, method, path, body=None, headers=None, cookie=None):
     data = None
     if body is not None:
         data = json.dumps(body).encode()
-        h.setdefault("X-Swarm", "1")
+        h.setdefault("X-QTA", "1")
         h["Content-Type"] = "application/json"
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     c.request(method, path, body=data, headers=h)
@@ -64,7 +64,7 @@ def test_api_requires_login(srv):
 def test_login_cookie_flags_and_logout(srv):
     port, *_ = srv
     st, ck, hd = login(port)
-    assert st == 200 and ck.startswith("swarm_session=")
+    assert st == 200 and ck.startswith("qta_session=")
     sc = hd["Set-Cookie"]
     assert "HttpOnly" in sc and "SameSite=Strict" in sc
     assert call(port, "GET", "/api/snapshot", cookie=ck)[0] == 200

@@ -50,6 +50,12 @@ def status(name: str) -> int | None:
     return pid if _alive(pid, SERVICES[name][0]) else None
 
 
+def web_env(env: dict) -> dict:
+    """대시보드는 브로커·메신저 키를 갖지 않는다. 키를 읽어 들인 프로세스에서 켜도 물려주지 않는다."""
+    secret = ("TOSS_", "TELEGRAM_", "API_KEY", "SECRET")
+    return {k: v for k, v in env.items() if not any(s in k for s in secret)}
+
+
 def start(name: str) -> str:
     if status(name):
         return "이미 실행 중"
@@ -59,7 +65,8 @@ def start(name: str) -> str:
     cmd = [sys.executable, str(SCRIPTS / SERVICES[name][0]), *SERVICES[name][1:]]
     if name in ("listener", "scheduler") and sys.platform == "darwin":   # 맥이 잠들면 감시·예약이 멈춘다
         cmd = ["caffeinate", "-i", *cmd]
-    p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                         env=web_env(dict(os.environ)) if name == "dashboard" else None)
     (PIDS / f"{name}.pid").write_text(str(p.pid))
     return f"시작함 (pid {p.pid})"
 

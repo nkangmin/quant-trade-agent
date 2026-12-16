@@ -23,7 +23,7 @@ from common import load_json, save_json  # noqa: E402
 VIX_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
 SHORT_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{day}.txt"
 HALT_URL = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
-AGENT = {"User-Agent": "swarm-research-client"}
+AGENT = {"User-Agent": "qta-research-client"}
 
 
 def path() -> Path:

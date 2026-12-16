@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cognitive_nodes  # noqa: E402
 import common  # noqa: E402
 import handover  # noqa: E402
 import translator  # noqa: E402
@@ -91,7 +92,8 @@ def build(agents: list[dict], data: Path | None = None, folder: Path | None = No
     data = data or common.DATA
     names = {a["id"]: a.get("role") or a.get("name") for a in agents} | EXTRA_NAMES
     known = versions(data)
-    claude = [{"team": team, "members": [{"id": i, "name": names.get(i, i), "model": shown_model(i, folder, known)} for i in ids]}
+    claude = [{"team": team, "members": [{"id": i, "name": names.get(i, i), "model": shown_model(i, folder, known),
+                                          "node": cognitive_nodes.node(i)} for i in ids]}
               for team, ids in GROUPS]
     cx = codex_model(data)
     cx = pretty(cx) if cx != "확인 중" else cx

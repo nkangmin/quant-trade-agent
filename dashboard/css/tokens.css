@@ -1,0 +1,22 @@
+:root{
+  color-scheme:dark light;
+  --bg:#000; --bg2:#0b0b0d; --card:#1c1c1e; --card2:#2c2c2e; --line:rgba(84,84,88,.55); --line2:rgba(120,120,128,.45);
+  --tx:#fff; --dim:#98989f; --faint:#66666c; --acc:#0a84ff; --acc-soft:rgba(10,132,255,.18);
+  --ok:#30d158; --warn:#ff9f0a; --bad:#ff453a; --glass:rgba(22,22,24,.72); --fill:rgba(118,118,128,.24);
+  --up:#ff453a; --down:#3d8bff; --upbg:rgba(255,69,58,.16); --downbg:rgba(61,139,255,.16);
+  --chart-text:#8e8e93; --chart-grid:rgba(142,142,147,.14); --chart-mine:#ffffff;
+  --r:14px; --hit:44px; --nav:64px;
+  --safe-t:env(safe-area-inset-top, 0px); --safe-b:env(safe-area-inset-bottom, 0px);
+  --safe-l:env(safe-area-inset-left, 0px); --safe-r:env(safe-area-inset-right, 0px);
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo","Pretendard","Noto Sans KR",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: light){
+  :root{
+    --bg:#f2f2f7; --bg2:#fff; --card:#fff; --card2:#f2f2f7; --line:rgba(60,60,67,.2); --line2:rgba(60,60,67,.32);
+    --tx:#000; --dim:#62626a; --faint:#8e8e93; --acc:#007aff; --acc-soft:rgba(0,122,255,.12);
+    --ok:#1f8f3f; --warn:#a85d00; --bad:#d70015; --glass:rgba(249,249,249,.76); --fill:rgba(118,118,128,.14);
+    --up:#d70015; --down:#0062d1; --upbg:rgba(215,0,21,.1); --downbg:rgba(0,98,209,.1);
+    --chart-text:#62626a; --chart-grid:rgba(60,60,67,.1); --chart-mine:#000000;
+  }
+}
+:root[data-colors="us"]{--up:var(--ok);--down:var(--bad);--upbg:rgba(48,209,88,.16);--downbg:rgba(255,69,58,.16)}

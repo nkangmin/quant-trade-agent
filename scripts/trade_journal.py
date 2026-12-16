@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -41,6 +42,97 @@ def record(entry: dict, now: datetime | None = None) -> None:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except Exception as e:  # noqa: BLE001
         print(f"[journal] 매매일지 기록 실패: {e}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------- 출처·무효화 규칙·체결 비용(TCA)
+META_KEYS = ("pod", "model_family", "falsification_trigger", "falsification_rule", "decision_price", "arrival_price")
+RULE_NUMBERS = ("price_below", "price_above", "bocpd_above", "vix_above", "vix_term_ratio_above",
+                "absorption_above", "toxicity_above")
+BRIEF_MAX_AGE = timedelta(days=5)
+
+
+def tca_log_path() -> Path:
+    return log_path().parent / "tca_log.jsonl"
+
+
+def clean_rule(rule) -> dict:
+    """falsification_rule 에서 허용한 키·값만 남긴다. 숫자는 유한한 값, until 은 YYYY-MM-DD."""
+    out = {}
+    for k, v in (rule.items() if isinstance(rule, dict) else []):
+        if k in RULE_NUMBERS and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            out[k] = v
+        elif k == "until" and isinstance(v, str) and len(v) == 10:
+            try:
+                datetime.strptime(v, "%Y-%m-%d")
+            except ValueError:
+                continue
+            out[k] = v
+    return out
+
+
+def _price(x) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def _brief_row(symbol: str) -> dict:
+    """신선한 anip_brief 의 종목 행. 없거나 낡았거나 깨졌으면 {}."""
+    try:
+        doc = json.loads((log_path().parent / "anip_brief.json").read_text(encoding="utf-8"))
+        ts = datetime.strptime(str(doc["ts"])[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - ts > BRIEF_MAX_AGE:
+            return {}
+        row = doc["symbols"].get(symbol)
+        return row if isinstance(row, dict) else {}
+    except Exception:  # noqa: BLE001  부가 정보
+        return {}
+
+
+def provenance(order: dict, symbol: str, market_price=None) -> dict:
+    """주문에 붙일 META_KEYS. 주문 값이 우선이고 빈 곳만 anip_brief 로 채운다. 실패해도 예외를 내지 않는다.
+    decision_price 가 없으면 원래 지정가, arrival_price 가 없으면 집행 시점 시세(market_price)다."""
+    try:
+        import modes
+        row = _brief_row(str(symbol).upper())
+        side = str(order.get("side", "")).upper()
+        # 매도 주문의 믿음 무효화 규칙은 새로 만들지 않는다(포지션을 여는 쪽에만 뜻이 있다)
+        src = row if side == "BUY" or order.get("opening") else {}
+        family = order.get("model_family") or src.get("model_family") or "+".join(src.get("families_present") or [])
+        out = {"pod": order.get("pod") or modes.get_pod(),
+               "model_family": str(family) if family else None,
+               "falsification_trigger": str(order.get("falsification_trigger") or src.get("falsification_trigger") or "")[:400] or None,
+               "falsification_rule": clean_rule(order.get("falsification_rule")) or clean_rule(src.get("falsification_rule")) or None,
+               "decision_price": _price(order.get("decision_price")) or _price(order.get("limit_price")),
+               "arrival_price": _price(order.get("arrival_price")) or _price(market_price)}
+        return {k: v for k, v in out.items() if v is not None}
+    except Exception as e:  # noqa: BLE001
+        print(f"[journal] 출처 기록 실패: {e}", file=sys.stderr)
+        return {}
+
+
+def log_tca(symbol: str, side: str, qty: float, fill_price: float, meta: dict) -> None:
+    """decision_price 가 있는 체결의 실행 부족분을 tca_log.jsonl 에 한 줄 남긴다. 실패해도 주문을 막지 않는다."""
+    try:
+        decision, fill = _price(meta.get("decision_price")), _price(fill_price)
+        if decision is None or fill is None or not qty > 0:
+            return
+        from quant_core import execution_tca
+        arrival = _price(meta.get("arrival_price")) or decision
+        r = execution_tca.implementation_shortfall(decision, arrival, [(float(qty), fill)], fill, side=side.lower())
+        row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "symbol": symbol, "side": side, "qty": qty,
+               "pod": meta.get("pod"), "model_family": meta.get("model_family"), "decision_price": decision,
+               "arrival_price": arrival, "fill_price": fill,
+               **{f"{k}_bps": round(r[k], 4) for k in ("delay", "spread", "impact", "timing")},
+               "total_tca_bps": round(r["total_bps"], 4)}
+        p = tca_log_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as e:  # noqa: BLE001
+        print(f"[journal] TCA 기록 실패: {e}", file=sys.stderr)
 
 
 def dates() -> list[str]:

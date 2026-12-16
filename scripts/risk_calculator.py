@@ -129,6 +129,7 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
     orders = proposal.get("orders", [])
 
     mc = modes.MODES[mode] if mode else None
+    statarb_only: set[str] = set()      # statarb pod 라서 추가로 허용한 종목
     if mc:
         earnings.update({k: v for k, v in modes.load_dynamic()["earnings"].items() if k not in earnings})
         universe = set(modes.universe_for(mode))
@@ -136,6 +137,9 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
         cap_of = lambda r: caps.get(r, min(caps.values()))  # noqa: E731  모르는 국면이면 가장 보수적인 값
         single_cap, mdd_block = mc["max_single_weight"], mc["mdd_buy_block"]
         is_risk = modes.is_risk_asset
+        if mode == "long" and modes.get_pod() == "statarb":
+            statarb_only = set(modes.STATARB_SYMBOLS) - universe
+            universe |= statarb_only
     else:
         universe, cap_of = None, regime_cap
         single_cap, mdd_block = MAX_SINGLE_WEIGHT, MDD_BUY_BLOCK
@@ -143,6 +147,10 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
 
     if state.get("emergency_halt"):
         violations.append("EMERGENCY_HALT 활성: 모든 주문 거부")
+
+    if modes.get_pod() == "shield":           # V4 방어 pod: 안전자산 외 신규 매수 VETO (더 엄격해지기만 한다)
+        violations += [f"{o.get('ticker')}: 방어(shield) pod 는 안전자산 외 신규 매수 차단" for o in orders
+                       if str(o.get("side", "")).upper() == "BUY" and o.get("ticker") not in modes.SAFE_ASSETS]
 
     cash = float(state["cash_usd"])
     positions = {t: dict(p) for t, p in state["positions"].items()}
@@ -173,6 +181,8 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
             if positions[t]["qty"] == 0:
                 del positions[t]
         elif side == "BUY":
+            if t in statarb_only and not earnings.get(t):
+                violations.append(f"{t}: 실적일 확인 불가 — 신규 매수 차단")
             if (t in ATTACK or (mc and t in earnings)) and is_earnings_blackout(earnings.get(t), today):
                 violations.append(f"{t}: 실적 발표 D-2 블랙아웃 — 신규 매수 차단 ({earnings.get(t)})")
                 continue

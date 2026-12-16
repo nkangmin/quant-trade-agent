@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import futures_book as fb
 
+CLASS_KO = {"equity_index": "주가지수", "metals": "금속", "energy": "에너지", "rates": "금리"}
+
 
 def _rows(state: dict) -> list[dict]:
     prices = state.get("futures_prices", {})
@@ -32,6 +34,8 @@ def message(state: dict) -> str:
     lines = ["선물 모의 장부 (모의 전용 · 증거금·수수료는 가정값)",
              f"자산 ${s['equity']:,.2f} · 미실현 ${s['unrealized']:,.2f} · 보유 {s['positions']}종목",
              f"증거금 사용률 {'-' if s['margin_used_pct'] is None else format(s['margin_used_pct'], '.1%')} · 손절 시 예상 손실 ${s['open_stop_loss_usd']:,.2f}"]
+    ex = s.get("exposure_by_class") or {}
+    lines.append("자산군별 명목 노출 " + " · ".join(f"{CLASS_KO[k]} ${ex.get(k, 0.0):,.0f}" for k in CLASS_KO))
     for r in _rows(state):
         lines.append(f"- {r['symbol']} {'매수' if r['side'] == 'BUY' else '매도'} {r['qty']}계약 진입 {r['entry']:.2f} / 현재 {r['last']:.2f}"
                      f" / 손절 {r['stop']} / 목표 {r['target']} / 손익 ${r['pnl']:,.2f}")

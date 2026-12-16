@@ -1,43 +1,26 @@
-# SESSION_NOTES (2026-12-16)
+STATUS: DONE_WITH_CONCERNS (2026-12-17. V5·V6·V7 작성·테스트·리뷰 결함 수정 후 커밋·푸시. 실사용 검증 전)
 
-## 1. 요청과 제약
-- 사용자 요청 흐름: 5분 모의투자 + 상세 텔레그램/엑셀 보고 → "파생상품도 거래할 수 있게해줘 선물거래" → 선물 모의 구현 → 해외 브로커·API 조사 → "폴더 이름도 수정해 도메인명도 수정하고 퀀트 투자 에이전트로".
-- 제약: 한국어·보고체, 모의 전용(실전 주문 금지), `.env`·토큰 읽기/출력 금지, 푸시 안 함, 계좌 개설·약관·입금은 사용자가 직접.
-- 선물 범위: 모의 전용, 지수선물(MNQ/NQ), 레버리지 3배 이상 허용(손실 예산으로 제한).
+OWNED_FILES: scripts/, dashboard/, apple_app/, docs/, tests/ (목록은 마지막 커밋 참고)
 
-## 2. 결정과 이유
-- 선물 한도는 레버리지가 아닌 손실 예산(-2.8%)과 갭 계수 1.5로 계산: 기존 -3% 규칙과 맞추려고.
-- 청산은 검증 없이 항상 허용, 신규 진입만 `validate_futures` 승인 필요.
-- 증거금 80% 초과·당일 -2.5%·만기 1거래일 이내면 전량 정리(`guard_cycle`).
-- 브로커 연동은 설계만(`docs/FUTURES_BROKER_ADAPTER.md`). MNQ 지원·모의 주문 가능 여부가 미확인이라 구현 보류.
-- 폴더명 `나스닥 투자 에이전트`→`퀀트 투자 에이전트`, Tailscale 호스트 `swarmdesk`→`quant-desk`(사용자 선택). Tailscale 계정 고유 부분은 비공개.
+FACTS/DIFF_SUMMARY:
+- 요청: "다 끝나면 커밋하고 푸시하고 핸드오프". 제약: PAPER_TRADING=True, 리스크 커널 VETO, CME 토스 전송 금지, 비밀 설정 파일 읽기 금지, 보고는 주인님 보고체.
+- V5: 미시구조·양방향 믿음·pod 엔진·알파 DSL·포트폴리오 제안·무효화 감시·TCA (`PLAN_V5.md`).
+- V6: FastAPI `scripts/web_api/`, 화면 `dashboard/`, 애플 앱 `apple_app/`, API `docs/API_V6.md`, 구조 `docs/SYSTEM_ARCHITECTURE_V6.md`.
+- V7: 공동개발 루프 `scripts/ai_co_dev.py` (`docs/AI_CO_DEV.md`).
+- 리뷰 수정: 웹 resume·리허설 실전 거절, 대시보드에 키 비상속, 모의/실전 표시 정정, co-dev 보호 파일·읽기 제한·8501 차단.
+- 주소는 `data/dashboard_hosts.txt` 에만 둔다(코드·문서에는 <테일넷>).
 
-## 3. 변경 파일
-- 신규: `scripts/futures_risk.py`, `scripts/futures_book.py`, `scripts/futures_report.py`, `scripts/run_state.py`, `docs/FUTURES_DESIGN.md`, `docs/FUTURES_BROKER_ADAPTER.md`, `tests/test_futures_risk.py`, `tests/test_futures_book.py`, `tests/test_futures_report.py`, `tests/test_run_state.py`, `tests/test_run_cycle.py`.
-- 수정: `scripts/session.py`(day_return에 선물 손익, `run_futures`), `scripts/dashboard.py`(`/api/futures`), `dashboard/index.html`·`trading.js`·`app.js`(선물 탭), `scripts/open5_report.py`(선물 시트·글 연결), `scripts/domain_setup.py`·`tests/test_site_features.py`(NAME=quant-desk), `docs/NEXT.md`·`DAILY_USE.md`·`REMOTE_ACCESS.md`.
-- 폴더 이름 변경(구글드라이브 경로). git 변경 34건 미커밋.
+TEST_RESULT:
+- 커밋 때 `scripts/publish.py` 가 전체 테스트와 민감정보 검사를 실행(실패하면 올라가지 않음).
+- 전체 API 241건, ego lite 5개 화면(390px·1440px) 통과. `swift build` 통과(macOS 만). doctor 리허설 PASS 14 / WARN 1.
 
-## 4. 검증
-- `.venv/bin/python -m pytest tests -q` → 286 passed.
-- 임시 장부 시연: MNQ 50계약 거부, 23계약 체결, 갭 손절 -$2,242.5(예산 안).
-- 임시 장부로 `open5_report` 엑셀 시트 5개(선물 포함)와 텔레그램 글 생성 확인(발송 안 함).
-- `domain_setup.py` 실행 → "연결됐습니다: (주소는 비공개)".
-- 대시보드 서버 새 경로에서 켬, 8501 수신 확인.
-
-## 5. 미확인
-- 새 도메인에 실제 접속·로그인, 선물 포지션이 있는 화면, 엑셀을 앱에서 열어 보기.
-- 텔레그램에 선물 시트가 담긴 보고 실제 도착.
-- 실제 `session.py` 루프의 선물 정리 동작(단위 테스트만).
-- 증거금(MNQ 2,100/NQ 21,000)·수수료는 가정값.
-- KIS 해외선물: MNQ 지원, 모의 주문 가능, 계좌 조건, CME 시세료. IBKR: 한국 거주자·개인 API.
-- 실제 장부 자산이 $999.54로 보이는 이유(선물 시험 시 증거금 초과로 전부 거부될 수 있음).
-- `com.swarm.drivesync`(launchd)가 없는 `~/Documents/나스닥 투자 에이전트`를 가리킴 → 이미 동작 안 함. 폴더명과 `scripts/drive_sync.py`, plist 경로 정리 필요.
-- `CLAUDE.md` 첫 줄 제목은 아직 `nasdaq-toss-swarm`(이름 변경 요청 범위 확인 안 함).
-
-## 6. 다음 단계
-1. 새 도메인으로 폰에서 접속해 열리는지 확인(사용자).
-2. KIS 고객센터에 MNQ·모의 해외선물 주문·시세 신청 조건 확인, 계좌·모의 앱키 발급(사용자 직접).
-3. 확인 결과로 `docs/FUTURES_BROKER_ADAPTER.md` 확정 → `scripts/broker_kis.py`를 가짜 응답 테스트와 함께 구현(실전 경로 없음).
-4. 가정값(증거금·수수료)을 실제 브로커 값으로 교체.
-5. drive_sync plist·경로 정리, 문서·`CLAUDE.md`의 옛 이름 점검.
-6. 변경분 커밋은 `python scripts/publish.py "..."` (사용자 요청 시에만).
+OPEN_RISKS/NEXT:
+- 미확인: iOS 빌드, 실제 Safari·iPhone, 실제 Gemini·Claude co-dev 실행과 그 권한 규칙.
+- co-dev: 보호 파일은 목록 방식이라 새 주문 스크립트는 수동 추가 필요, 8501 외 localhost 포트는 열려 있음.
+- 테스트 일부 경로가 실제 data/ 를 읽으려 함(co_dev/backlog.json, experiments.jsonl, research/).
+- V4·V4.1 맥 활성화 미실행, statarb 는 시장 중립 아님(백테스트 없음). Tailscale serve 옛 항목, 윈도우 PC 갱신 필요.
+다음 (주인님):
+1. `.venv/bin/python scripts/services.py stop --all && .venv/bin/python scripts/services.py start`
+2. `.venv/bin/python scripts/domain_setup.py`
+3. `.venv/bin/python setup/apply_claude_config.py` (doctor: allow 5건 누락)
+4. 시험 뒤 `.venv/bin/python scripts/ai_co_dev.py run --cycles 5`

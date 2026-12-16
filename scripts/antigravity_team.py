@@ -35,7 +35,7 @@ from common import DATA, load_json, load_state, save_json  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 OUT_DIR = DATA / "antigravity"
-SANDBOX = Path.home() / "Library" / "Caches" / "swarm-antigravity"      # 프로젝트 밖의 빈 작업 폴더
+SANDBOX = Path.home() / "Library" / "Caches" / "qta-antigravity"      # 프로젝트 밖의 빈 작업 폴더
 # 서류작업은 가벼운 Gemini Flash 만 쓴다. 2026-11-27 시험에서 gpt-oss 는 없는 기사 링크를 지어냈으므로 다른 모델로 자동 대체하지 않는다.
 MODEL = "gemini-3.8-flash-low"
 # 앱으로 일 시킬 때 여는 폴더. 프로젝트(키·장부가 있는 곳) 대신 이 빈 폴더만 안티그래비티에 보여준다.

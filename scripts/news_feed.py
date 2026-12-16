@@ -27,7 +27,7 @@ from common import DATA  # noqa: E402
 
 DIGEST = DATA / "news_digest.md"
 RAW = DATA / "news_raw.json"
-UA = "Mozilla/5.0 (quant-desk research; contact: local)"
+UA = "Mozilla/5.0 (quant-trade-agent research; contact: local)"
 MAX_TITLE = 140
 MAX_DIGEST = 2500
 
@@ -49,7 +49,7 @@ APEWISDOM = {"Reddit 전체": "https://apewisdom.io/api/v1.0/filter/all-stocks/p
              "r/wallstreetbets": "https://apewisdom.io/api/v1.0/filter/wallstreetbets/page/1"}
 ST_TRENDING = "https://api.stocktwits.com/api/2/trending/symbols.json"
 TRENDS = DATA / "community_trends.json"
-TICKER_OK = re.compile(r"^[A-Z]{1,5}$")
+TICKER_OK = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")     # BRK-B 같은 종류주 포함
 # 커뮤니티 은어가 실제 종목코드와 겹쳐 잘못 집계되는 것들 (예: DTE = 옵션 만기까지 남은 일수, DD = 실사·분석글)
 SLANG = {"DTE", "DD", "YOLO", "ATH", "IV", "EOD", "CEO", "AI", "OTM", "ITM", "PM", "AH", "EV", "GDP", "CPI", "FD", "IMO"}
 REDDIT: list[str] = []   # Reddit 은 익명 접속을 차단한다(우회하지 않음). Reddit 언급 집계는 ApeWisdom 으로 받는다.

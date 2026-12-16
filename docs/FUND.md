@@ -64,9 +64,12 @@
 - 조율자: 손실 예산·한도·VETO 는 `risk_calculator.py` 가 판정하며 조율자도 뒤집지 못합니다.
 
 ## 토큰 비상 규칙 (결제는 하지 않음)
-- **Claude 남은 토큰 3% 미만**: 토론·매매 중단. 단타는 손해가 아닐 때만 정리, 손실 중이면 손절선을 지키며 보유. 스윙·장기는 코드 분석만. 텔레그램 안내·매매일지 발송 후 그날 종료.
+- **Claude 남은 토큰 3% 미만**: 토론·매매 중단. 단타는 당일 정리 원칙: 하루를 넘긴 이월분은 바로 팔고, 당일분은 왕복 비용을 빼고 손해가 아닐 때 팔며, 마감 5분 전에는 손실이어도 정리한다(세션이 없으면 `scripts/winddown.py` 를 다시 실행). 스윙·장기는 코드 분석만. 손절선과 손실 차단기는 모든 보유분에 유지. 텔레그램 안내·매매일지 발송 후 그날 종료.
 - **안티그래비티 남은 토큰 5% 미만**: Claude 가 번역을 인수하고 텔레그램으로 알림. 갱신되면 복귀.
 - **코덱스 한도 오류**: 그날은 Claude 22~25 가 서류작업을 대신(3시간에 한 번, Claude 사용률 85% 미만).
+
+## V4: 운용 pod 와 기능 노드
+에이전트 번호는 그대로 두고 기능 이름만 붙였다(`scripts/cognitive_nodes.py`). pod 는 omni(0)·micro(1)·event(2)·macro(3)·statarb(4)·shield(5)이며 인원을 늘리지 않는다. 상세 `docs/SYSTEM_ARCHITECTURE_V4.md`.
 
 ## V3: ANIP 인지 버스
 01~10 은 산문 대신 ANIP Belief JSON(`scripts/anip.py`)만 낸다. `belief_fusion.py` 가 교정 가중 로그오즈 풀링과 Claude–Gemini JSD 축소(`exp(-λ·JSD)`)로 합치고, 반대 모델 가족이 반증(StressPenalty)한다. 라우팅은 `llm_router.py`(Gemini Pro/Flash, Claude Opus/Sonnet/Haiku, 한쪽 장애 시 폴백). LLM 은 크기를 줄이는 방향만 가능하며 18 의 VETO 는 불변이다. 버스 `data/anip_bus/latest.json`, 텔레메트리 `data/telemetry.json`. Gemini 활성화 키: GEMINI_API_KEY.

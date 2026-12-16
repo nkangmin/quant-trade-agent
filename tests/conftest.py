@@ -89,8 +89,24 @@ def _no_real_fallback_prices(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_futures_market(monkeypatch):
+    """선물 장부 테스트가 실제 market_meta(없으면 BEAR_CRASH)에 좌우되지 않게 한다."""
+    import futures_book
+    monkeypatch.setattr(futures_book, "load_market", lambda: {"regime": "BULL_TREND"})
+
+
+@pytest.fixture(autouse=True)
 def _isolate_free_data(tmp_path, monkeypatch):
     """테스트가 실제 공개 자료 파일(거래정지 등)에 좌우되지 않게 한다."""
     import free_data
     monkeypatch.setattr(free_data, "path", lambda: tmp_path / "free_data.json")
 
+
+
+@pytest.fixture(autouse=True)
+def _isolate_watchdog_alerts(monkeypatch):
+    """감시 경보가 실제 data/watchdog_alerts.json 에 섞이지 않게 한다(DATA 를 바꾼 테스트만 기록)."""
+    import common
+    import falsification_watchdog as wd
+    real_data, record = common.DATA, wd.record
+    monkeypatch.setattr(wd, "record", lambda alerts: record(alerts) if common.DATA != real_data else None)

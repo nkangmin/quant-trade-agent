@@ -154,11 +154,59 @@ def whites_reality_check(excess_returns_matrix, n_boot: int = 500, block: int = 
     return {"stat": stat, "p_value": float((np.sum(boot >= stat) + 1) / (n_boot + 1)), "best": int(np.argmax(mean))}
 
 
-def hansen_spa(excess_returns_matrix, n_boot: int = 500, block: int = 10, seed: int = 0) -> dict:
-    """Hansen SPA: 표준화 통계와 열등 후보 재중심화(consistent p-value)."""
+def _references(benchmark_returns, risk_free_returns, n: int) -> list:
+    """SPA 기준 수익 목록 [(이름, (n,) 배열)]. benchmark_returns: (n,) | (n,k) | {이름: (n,)}. risk_free_returns: (n,) 또는 상수."""
+    refs = []
+    if benchmark_returns is not None:
+        if isinstance(benchmark_returns, dict):
+            items = list(benchmark_returns.items())
+        else:
+            b = np.asarray(benchmark_returns, dtype=float)
+            b = b[:, None] if b.ndim == 1 else b
+            items = [(f"bench{j}", b[:, j]) for j in range(b.shape[1])]
+        for name, v in items:
+            v = _arr(v)
+            if len(v) != n:
+                raise ValueError(f"벤치마크 {name} 길이 {len(v)} != {n}")
+            refs.append((str(name), v))
+    if risk_free_returns is not None:
+        rf = _arr(risk_free_returns)
+        rf = np.full(n, float(rf[0])) if len(rf) == 1 else rf
+        if len(rf) != n:
+            raise ValueError(f"무위험 수익 길이 {len(rf)} != {n}")
+        refs.append(("rf", rf))
+    return refs
+
+
+def _rf_vec(risk_free_returns, n: int):
+    if risk_free_returns is None:
+        return None
+    rf = _arr(risk_free_returns)
+    rf = np.full(n, float(rf[0])) if len(rf) == 1 else rf
+    if len(rf) != n:
+        raise ValueError(f"무위험 수익 길이 {len(rf)} != {n}")
+    return rf
+
+
+def hansen_spa(excess_returns_matrix, n_boot: int = 500, block: int = 10, seed: int = 0,
+               benchmark_returns=None, risk_free_returns=None) -> dict:
+    """Hansen SPA: 표준화 통계와 열등 후보 재중심화(consistent p-value).
+
+    benchmark_returns/risk_free_returns 를 주면 입력 행렬은 '원수익'으로 보고 기준마다 (후보-기준) 초과수익으로 검정한다.
+    기준이 여럿이면(예: SPY·QQQ·T-bill) 모든 기준을 이겨야 하므로 p 값은 그중 최댓값(가장 보수적)이다."""
     x = np.asarray(excess_returns_matrix, dtype=float)
     if x.ndim == 1:
         x = x[:, None]
+    refs = _references(benchmark_returns, risk_free_returns, x.shape[0])
+    if refs:
+        by = {name: _spa_core(x - v[:, None], n_boot, block, seed) for name, v in refs}
+        worst = max(by, key=lambda k: by[k]["p_value"])
+        return {**by[worst], "p_value": by[worst]["p_value"], "worst_reference": worst,
+                "by_reference": {k: v["p_value"] for k, v in by.items()}}
+    return _spa_core(x, n_boot, block, seed)
+
+
+def _spa_core(x: np.ndarray, n_boot: int, block: int, seed: int) -> dict:
     t = x.shape[0]
     mean = x.mean(axis=0)
     bm = _boot_means(x, n_boot, block, seed)
@@ -228,18 +276,45 @@ def sealed_holdout(n: int, frac: float, log_path):
 
 def gauntlet(returns, turnover, perf_matrix, excess_matrix=None, cost_bps: float = 5.0, n_trials: int | None = None,
              guard: HoldoutGuard | None = None, dsr_min: float = 0.95, pbo_max: float = 0.5, spa_alpha: float = 0.05,
-             n_boot: int = 300, block: int = 10, seed: int = 0, gross_returns=None) -> dict:
-    """gross_returns 를 주면 returns 는 '1x 비용 차감 순수익'으로 보고, 비용 검사는 gross-k·cost 로 정확히 계산한다(1x/2x 이중 차감 없음).
-    주지 않으면(하위호환) returns 를 비용 차감 전 수익으로 간주해 returns-k·cost 로 계산한다."""
+             n_boot: int = 300, block: int = 10, seed: int = 0, gross_returns=None,
+             net_of_costs: bool | None = None, benchmark_returns=None, risk_free_returns=None) -> dict:
+    """비용 기준을 명시한다(이중 차감 방지):
+    - gross_returns 를 주면 returns 는 '1x 비용 차감 순수익'이고, 비용 검사는 gross-k·cost 로 정확히 계산한다.
+    - gross_returns 없이 net_of_costs=True 면 returns 가 순수익이므로 gross = returns + 회전율·cost 로 복원한다(선형 비용 가정).
+    - 둘 다 없으면(하위호환) returns 를 비용 차감 전 수익으로 간주해 returns-k·cost 로 계산한다.
+    benchmark_returns(SPY·QQQ 등)/risk_free_returns(T-bill) 를 주면 SPA 는 perf_matrix 원수익을 각 기준 대비 초과로 검정하고
+    가장 큰 p 를 쓴다. risk_free_returns 를 주면 DSR·PBO·비용·홀드아웃 Sharpe 도 무위험 초과 기준(더 엄격)이다.
+    excess_matrix 와 기준을 동시에 주면 이중 차감이므로 거부한다. 기준값은 낮추지 않는다."""
     r = _arr(returns)
     gr = None if gross_returns is None else _arr(gross_returns)
     if gr is not None and len(gr) != len(r):
         raise ValueError("gross_returns 길이가 returns 와 다름")
     to = _arr(turnover)
+    if gr is None and net_of_costs:
+        to_full = to if len(to) == len(r) else np.full(len(r), float(to[0]))
+        gr = r + to_full * cost_bps / 1e4
+        cost_basis = "net(gross 복원)"
+    elif gross_returns is not None:
+        cost_basis = "net+gross 명시"
+    else:
+        cost_basis = "returns=gross(하위호환)"
     pm = np.asarray(perf_matrix, dtype=float)
+    has_ref = benchmark_returns is not None or risk_free_returns is not None
+    if excess_matrix is not None and has_ref:
+        raise ValueError("excess_matrix 와 benchmark/risk_free 를 함께 줄 수 없다(기준 이중 차감)")
     ex = pm if excess_matrix is None else np.asarray(excess_matrix, dtype=float)
     if n_trials is None:
         n_trials = max(1, int(experiments.summary()["tried"]), pm.shape[1])
+    rf = _rf_vec(risk_free_returns, len(r))
+    if rf is not None:                      # Sharpe 류는 무위험 초과 기준
+        r = r - rf
+        gr = None if gr is None else gr - rf
+        if len(pm) == len(r):
+            pm_s = pm - rf[:, None]
+        else:
+            pm_s = pm
+    else:
+        pm_s = pm
     dev = guard.dev_idx if guard is not None else np.arange(len(r))
     rd = r[dev]
     to_d = to[dev] if len(to) == len(r) else to
@@ -247,10 +322,22 @@ def gauntlet(returns, turnover, perf_matrix, excess_matrix=None, cost_bps: float
 
     d = deflated_sharpe(rd, n_trials)
     checks["dsr"] = {"value": d, "ok": d > dsr_min}
-    p = pbo(pm[dev] if len(pm) == len(r) else pm)
+    p = pbo(pm_s[dev] if len(pm_s) == len(r) else pm_s)
     checks["pbo"] = {"value": p, "ok": p < pbo_max}
-    s = hansen_spa(ex[dev] if len(ex) == len(r) else ex, n_boot, block, seed)
+    if has_ref:
+        if len(pm) != len(r):
+            raise ValueError("기준을 줄 때는 perf_matrix 행 수가 returns 와 같아야 한다")
+        bref = None
+        if benchmark_returns is not None:
+            bref = ({k: _arr(v)[dev] for k, v in benchmark_returns.items()} if isinstance(benchmark_returns, dict)
+                    else np.asarray(benchmark_returns, dtype=float)[dev])
+        s = hansen_spa(pm[dev], n_boot, block, seed, benchmark_returns=bref,
+                       risk_free_returns=None if rf is None else rf[dev])
+    else:
+        s = hansen_spa(ex[dev] if len(ex) == len(r) else ex, n_boot, block, seed)
     checks["spa"] = {"value": s["p_value"], "ok": s["p_value"] < spa_alpha}
+    if "by_reference" in s:
+        checks["spa"]["by_reference"] = s["by_reference"]
     c2 = cost_stress(gr[dev] if gr is not None else rd, to_d, cost_bps, mults=(2,))[2]["sharpe"]
     checks["cost2x"] = {"value": c2, "ok": c2 > 0}
     if guard is None:
@@ -262,4 +349,5 @@ def gauntlet(returns, turnover, perf_matrix, excess_matrix=None, cost_bps: float
         checks["holdout"] = {"value": hs, "ok": hs > 0}
     names = {"dsr": "DSR 미달", "pbo": "PBO 과다", "spa": "SPA 귀무 기각 실패", "cost2x": "2배 비용 순 Sharpe<=0", "holdout": "홀드아웃 실패/미실시"}
     reasons = [names[k] for k, v in checks.items() if not v["ok"]]
-    return {"checks": checks, "passed": not reasons, "reasons": reasons, "n_trials": int(n_trials)}
+    return {"checks": checks, "passed": not reasons, "reasons": reasons, "n_trials": int(n_trials),
+            "cost_basis": cost_basis, "sharpe_basis": "무위험 초과" if rf is not None else "원수익"}

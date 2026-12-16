@@ -2,7 +2,7 @@
 
 1. 맥북을 켜고 전원을 연결해 둡니다. 사이트(http://127.0.0.1:8501)에 로그인합니다.
 2. 텔레그램에 `/start` → 1번 야수(단타) 모드로 바로 시작합니다. 다른 모드는 `/start 2`, `/start 3`.
-   사이트 주소: 이 맥은 http://127.0.0.1:8501, 다른 기기는 https://quant-desk.<내 테일넷>.ts.net (Tailscale 필요).
+   사이트 주소: 이 맥은 http://127.0.0.1:8501, 다른 기기는 https://quant-trade-agent.<내 테일넷>.ts.net (Tailscale 필요).
 3. 개장 전이면 개장까지 기다렸다가 시작합니다. 매수·익절·손절은 텔레그램으로 알려 줍니다.
 4. 정규장이 끝나면 일일 서한과 매매 상세일지(엑셀)를 보내고, 사이트와 수집기를 끕니다.
 
@@ -35,14 +35,14 @@ Claude 남은 토큰이 3% 미만이면 토론과 매매를 멈추고, 단타는
 토스가 접근 거부(403)면 모의 자동 세션은 야후 시세(늦을 수 있음)로 손절·익절을 계속하고 텔레그램으로 한 번 알립니다. 토스증권 WTS → 설정 → Open API → 허용 IP 에 맥북의 현재 공인 IP 를 등록하면 원래대로 돌아옵니다. 사이트의 실시간 시세·호가는 등록 전까지 갱신되지 않습니다.
 
 ## 서버 켜짐·꺼짐 알림\n`services.py start` / `stop` 으로 실제 켜지거나 꺼진 것이 있으면, 항목별 상태·장부·보유 종목·사이트 주소를 텔레그램으로 보냅니다. 켤 때는 바로 이어서 명령어 모음(`/help` 와 같은 내용)도 보냅니다. 맥을 그냥 끄거나 잠든 경우에는 알림이 없습니다.\n\n## 리스너 켜기·다시 켜기
-    cd "$HOME/Documents/퀀트 투자 에이전트"
+    cd "$HOME/Documents/quant-trade-agent"
     .venv/bin/python scripts/services.py stop --all
     .venv/bin/python scripts/services.py start
 
 리스너는 **하나만** 떠 있어야 합니다. 확인: `ps ax -o pid,lstart,command | grep telegram_bot_listener`
 
 ## 구글드라이브 사본
-이 폴더만 `내 드라이브/퀀트 투자 에이전트` 로 5분마다 복사합니다(맥 → 드라이브). 드라이브에서 지워도 맥 파일은 그대로입니다.
+이 폴더만 `내 드라이브/quant-trade-agent` 로 5분마다 복사합니다(맥 → 드라이브). 드라이브에서 지워도 맥 파일은 그대로입니다.
 바로 맞추기: `.venv/bin/python scripts/drive_sync.py`
 
 ## 안티그래비티 수집팀 (선택)

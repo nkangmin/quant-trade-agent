@@ -28,6 +28,11 @@ STYLE = {
     "scalp": "차트와 종목 흐름 우선. 05 와 06 은 한 번씩만 주고받는다. 며칠 안에 결론이 나지 않을 근거는 쓰지 않는다.",
     "long": "깊게 본다. 실적·거시·가치·성장·역발상까지 모두 토론하고 천천히 분할한다.",
 }
+POD_STYLE = {
+    "statarb": "페어 스프레드 되돌림만 본다. 싼 쪽 롱만 사고, '참고만' 신호는 주문하지 않는다.",
+    "shield": "방어만 한다. 안전자산 외 신규 매수는 하지 않는다.",
+    "omni": STYLE["long"],
+}
 STALE = 20 * 60
 
 
@@ -71,6 +76,15 @@ def agents(mode: str, round_no: int, found: list[str], holdings: list[str]) -> l
     return watch + [["04"], ["06"]] + decide
 
 
+def pod_agents(pod: str, round_no: int, found: list[str], holdings: list[str]) -> list[list[str]]:
+    """statarb 는 스윙 편성, omni 는 장기 편성, shield 는 방어 편성. statarb·shield 는 할 일이 없으면 부르지 않는다."""
+    if pod == "statarb":
+        return agents("scalp", round_no, found, holdings)
+    if pod == "shield":
+        return ([["21"]] if holdings else []) + [["12"], ["11"], ["18"], ["19"]] if found or holdings else []
+    return agents("long", round_no, found, holdings)
+
+
 def violations(orders: list[dict], mode: str, now: float | None = None) -> list[str]:
     """스윙은 엔진이 오늘 신호를 낸 종목만 산다 (검증을 통과한 방식 밖의 매수를 막는다)."""
     if mode != "scalp":
@@ -82,10 +96,18 @@ def violations(orders: list[dict], mode: str, now: float | None = None) -> list[
 
 def plan(mode: str, round_no: int, now: float | None = None) -> dict:
     holdings = [t for t, p in (common.load_state().get("positions") or {}).items() if modes.position_mode(p) == mode]
-    found = candidates(mode, now)
-    steps = agents(mode, round_no, found, holdings)
     script, name, report = ENGINES[mode]
-    lines = [f"# 이번 라운드 편성 · {modes.MODES[mode]['ko']} · {name}", f"성향: {STYLE[mode]}", f"엔진 보고서: data/{report}",
+    title, style = modes.MODES[mode]["ko"], STYLE[mode]
+    pod = modes.get_pod(common.DATA / "mode.json")
+    if pod in POD_STYLE and (pod == "shield" or modes.PODS[pod]["legacy"] == mode):
+        import pod_engines                       # 순환 import 를 피해 여기서 부른다
+        found = pod_engines.buys(pod_engines.scan(pod, now))
+        steps = pod_agents(pod, round_no, found, holdings)
+        title, name, report, style = modes.PODS[pod]["ko"], "pod 엔진", "pod_engine.md", POD_STYLE[pod]
+    else:
+        found = candidates(mode, now)
+        steps = agents(mode, round_no, found, holdings)
+    lines = [f"# 이번 라운드 편성 · {title} · {name}", f"성향: {style}", f"엔진 보고서: data/{report}",
              f"후보: {', '.join(found) or '없음'}", f"보유: {', '.join(holdings) or '없음'}",
              "부를 에이전트(순서대로, 괄호 안은 동시에): " + (" → ".join(f"({', '.join(s)})" for s in steps) or "없음"),
              "여기 없는 에이전트는 부르지 않는다."]

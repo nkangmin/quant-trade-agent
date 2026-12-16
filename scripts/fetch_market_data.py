@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import modes  # noqa: E402
 from common import ATTACK, DATA, NAMES, REGIME_CAPS, UNIVERSE, save_json  # noqa: E402
 from risk_calculator import business_days_until, is_earnings_blackout  # noqa: E402
 
@@ -66,7 +67,8 @@ def _synthetic(seed: int = 7) -> dict:
 
 def _live() -> dict:
     import yfinance as yf
-    tickers = UNIVERSE + ["^VIX"]
+    extra = [t for t in modes.STATARB_SYMBOLS if t not in UNIVERSE] if modes.get_pod() == "statarb" else []
+    tickers = UNIVERSE + extra + ["^VIX"]
     df = yf.download(tickers, period="1y", interval="1d", auto_adjust=True, progress=False, group_by="ticker", threads=True)
     hist = {}
     for t in tickers:
@@ -79,7 +81,7 @@ def _live() -> dict:
     if "QQQ" not in hist or "^VIX" not in hist or len(hist["QQQ"]) < 200:
         raise RuntimeError("QQQ/VIX 데이터 부족 (네트워크 또는 야후 응답 문제)")
     earnings, news = {}, {}
-    for t in ATTACK:
+    for t in ATTACK + extra:
         tk = yf.Ticker(t)
         try:
             ed = tk.get_earnings_dates(limit=8)
@@ -87,6 +89,8 @@ def _live() -> dict:
             earnings[t] = min(fut).isoformat() if fut else None
         except Exception:
             earnings[t] = None
+        if t in extra:                      # 페어 종목은 실적일만 필요하다
+            continue
         try:
             items = tk.news or []
             titles = []
@@ -163,6 +167,10 @@ def build(data: dict, today: date | None = None) -> tuple[str, dict]:
         head = head[:-len(news_lines)] if news_lines else head
         md = "\n".join(head)
     md = md[:MAX_CHARS]
+
+    for t in modes.STATARB_SYMBOLS:          # 받아 온 경우(statarb pod)만 가격을 넘긴다
+        if t in h and t not in prices:
+            prices[t] = round(float(h[t]["Close"].iloc[-1]), 2)
 
     meta = {"date": today.isoformat(), "regime": regime, "regime_cap": cap, "vix": round(vix, 2),
             "qqq": {"close": round(qc, 2), "sma20": round(s20, 2), "sma200": round(s200, 2), "rsi": round(qr, 1)},

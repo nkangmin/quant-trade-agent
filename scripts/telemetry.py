@@ -1,6 +1,8 @@
 """텔레메트리: 대시보드·보고서가 읽는 결정론 요약 한 장(data/telemetry.json). LLM 호출 없음."""
 from __future__ import annotations
 
+import json
+import math
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -116,6 +118,154 @@ def _vetoes_today(today: str) -> list:
     return list(dict.fromkeys(out))
 
 
+# ---------------------------------------------------------------- V5 귀속·TCA·미시구조(입력은 모두 선택, 없으면 빈 값)
+UNATTR = "미귀속"
+TCA_FIELDS = ("delay_bps", "spread_bps", "impact_bps", "timing_bps", "total_tca_bps")
+MICRO_FIELDS = ("spread_bps", "obi_l5", "vpin", "microprice_edge_bps", "liquidity_cliff", "asof")
+
+
+def _num(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _add(a, b):
+    return a if b is None else (a or 0.0) + b
+
+
+def _mean(values):
+    v = [x for x in (_num(i) for i in values) if x is not None]
+    return round(sum(v) / len(v), 4) if v else None
+
+
+def _jsonl(path: Path) -> list[dict]:
+    out = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def attribution(key: str, trades=None, positions=None, prices=None) -> dict:
+    """key('pod'|'model_family')별 체결·실현손익·수수료·보유 평가손익. 기록이 없는 값은 None(0 으로 지어내지 않는다)."""
+    out: dict = {}
+
+    def slot(name):
+        return out.setdefault(str(name or UNATTR), {"n_trades": 0, "n_closed": 0, "realized_pnl": None, "fees": None,
+                                                    "n_positions": 0, "unrealized_pnl": None, "symbols": []})
+
+    def mark(s, sym):
+        if sym and sym not in s["symbols"]:
+            s["symbols"].append(sym)
+
+    for r in trades or []:
+        if str(r.get("status")) in ("VETO", "거부"):
+            continue
+        s = slot(r.get(key))
+        s["n_trades"] += 1
+        rp = _num(r.get("realized_pnl"))
+        if rp is not None:
+            s["n_closed"] += 1
+        s["realized_pnl"] = _add(s["realized_pnl"], rp)
+        s["fees"] = _add(s["fees"], _num(r.get("fee")))
+        mark(s, r.get("ticker") or r.get("symbol"))
+    for sym, p in (positions or {}).items():
+        s = slot(p.get(key))
+        s["n_positions"] += 1
+        mark(s, sym)
+        qty, avg, last = _num(p.get("qty")), _num(p.get("avg_price")), _num((prices or {}).get(sym))
+        if None not in (qty, avg, last):
+            s["unrealized_pnl"] = _add(s["unrealized_pnl"], qty * (last - avg))
+    return out
+
+
+def tca_summary(rows=None) -> dict:
+    """TCA 기록의 항목별 단순 평균(bps). n=0 이면 평균은 모두 None."""
+    rows = list(rows or [])
+
+    def groups(key):
+        g: dict = {}
+        for r in rows:
+            g.setdefault(str(r.get(key) or UNATTR), []).append(r)
+        return {k: {"n": len(v), "total_tca_bps": _mean(r.get("total_tca_bps") for r in v)} for k, v in g.items()}
+
+    return {"n": len(rows), "avg": {f: _mean(r.get(f) for r in rows) for f in TCA_FIELDS},
+            "by_pod": groups("pod"), "by_model_family": groups("model_family")}
+
+
+def microstructure_summary(data_dir: Path | None = None) -> dict:
+    syms = {}
+    for f in sorted((Path(data_dir or common.DATA) / "microstructure").glob("*.json")):
+        try:
+            j = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(j, dict):
+            syms[f.stem] = {k: j.get(k) for k in MICRO_FIELDS}
+    return {"n": len(syms), "avg_spread_bps": _mean(v["spread_bps"] for v in syms.values()),
+            "avg_vpin": _mean(v["vpin"] for v in syms.values()),
+            "liquidity_cliff": [k for k, v in syms.items() if v["liquidity_cliff"] is True], "symbols": syms}
+
+
+def alpha_dsl_stats() -> dict:
+    try:
+        import alpha_factory
+        s = alpha_factory.dsl_stats()
+    except Exception:       # noqa: BLE001  아직 없거나 실패하면 빈 값
+        return {}
+    return s if isinstance(s, dict) else {}
+
+
+def watchdog_alerts(data_dir: Path | None = None) -> list | None:
+    """경보 목록. 감시 파일이 없거나 깨졌으면 None(감시 전), 경보가 없으면 []."""
+    try:
+        j = json.loads((Path(data_dir or common.DATA) / "watchdog_alerts.json").read_text(encoding="utf-8"))
+        return [a for a in j["alerts"] if isinstance(a, dict)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def v5_inputs(data_dir: Path | None = None, today: str | None = None) -> dict:
+    """보고서·텔레메트리 공용 입력. today 가 있으면 그날까지의 TCA·경보만 쓴다."""
+    d = Path(data_dir or common.DATA)
+
+    def upto(rows):
+        return [r for r in rows if not today or str(r.get("ts", ""))[:10] <= today]
+
+    alerts = watchdog_alerts(d)
+    return {"tca_rows": upto(_jsonl(d / "tca_log.jsonl")), "microstructure_summary": microstructure_summary(d),
+            "alpha_dsl_stats": alpha_dsl_stats(), "watchdog_alerts": None if alerts is None else upto(alerts)}
+
+
+def _v5_keys(today: str) -> dict:
+    """telemetry.json 에 얹는 V5 항목. 현재 모드(모의/실전) 장부의 누적 체결과 현재 보유 기준."""
+    try:
+        import trade_journal
+        live = not common.is_paper()
+        trades = [r for r in _jsonl(trade_journal.log_path())
+                  if str(r.get("date", "")) <= today and str(r.get("book", "")).startswith("실전") == live
+                  and "재현" not in str(r.get("book", ""))]
+        state = common.load_json(common.state_file(), {}) or {}
+    except Exception:       # noqa: BLE001
+        trades, state = [], {}
+    pos, px = state.get("positions") or {}, state.get("last_prices") or {}
+    x = v5_inputs(today=today)
+    return {"by_pod": attribution("pod", trades, pos, px), "by_model_family": attribution("model_family", trades, pos, px),
+            "tca_summary": tca_summary(x["tca_rows"]), "microstructure_summary": x["microstructure_summary"],
+            "alpha_dsl_stats": x["alpha_dsl_stats"], "watchdog_alerts": (x["watchdog_alerts"] or [])[-50:]}
+
+
 def build(returns=None, returns_matrix=None, bus=None, path=None, today: str | None = None) -> dict:
     """returns: 시장 수익률 1차원(국면 HMM), returns_matrix: T x N(RMT), bus: anip_bus.latest() 형태(없으면 파일)."""
     if bus is None:
@@ -134,6 +284,7 @@ def build(returns=None, returns_matrix=None, bus=None, path=None, today: str | N
         "model_scores": _model_scores(),
         "llm_usage": _llm_usage(),
         "vetoes_today": _vetoes_today(today or date.today().isoformat()),
+        **_v5_keys(today or date.today().isoformat()),
     }
     common.save_json(Path(path) if path else common.DATA / "telemetry.json", doc)
     return doc
@@ -175,6 +326,54 @@ def _aligned(data_dir: Path, syms: list, min_len: int = 30):
     return np.array([[series[s][t] for s in names] for t in times]), names
 
 
+def _liquid(data_dir: Path, top: int = 6, window: int = 20) -> list:
+    """data/charts 에서 최근 거래대금(종가 x 거래량) 평균이 큰 종목. QQQ 는 뺀다. 거래량이 없으면 제외."""
+    scored = []
+    for p in sorted((data_dir / "charts").glob("*.json")):
+        if p.stem == "QQQ":
+            continue
+        d = common.load_json(p, {}) or {}
+        vals = []
+        for r in (d.get("daily") or [])[-window:]:
+            try:
+                vals.append(float(r[4]) * float(r[5]))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if vals and sum(vals) > 0:
+            scored.append((sum(vals) / len(vals), p.stem))
+    return [s for _, s in sorted(scored, key=lambda x: (-x[0], x[1]))[:top]]
+
+
+def _vix_term_ratio(today: str, max_age_days: int = 7):
+    """today 까지의 마지막 VIX/VIX3M. 자료가 없거나 max_age_days 보다 낡았으면 None."""
+    try:
+        import cross_asset_data
+        s = cross_asset_data.vix_ratio().dropna()
+        s = s[s.index <= today]
+        if not len(s) or (date.fromisoformat(today) - s.index[-1].date()).days > max_age_days:
+            return None
+        return round(float(s.iloc[-1]), 5)
+    except Exception:       # noqa: BLE001  파일 없음 포함
+        return None
+
+
+def _cme_summary():
+    try:
+        import futures_book
+        return futures_book.status(common.load_state())["exposure_by_class"]
+    except Exception:       # noqa: BLE001
+        return None
+
+
+def _pod_allocation(doc: dict, data_dir: Path):
+    """지금 텔레메트리로 pod 배분(참고용)을 계산해 data/pod_allocation.json 에도 남긴다. 빠진 입력은 reasons 에 적힌다."""
+    try:
+        import pod_allocator
+        return pod_allocator.allocate(path=data_dir / "pod_allocation.json", **pod_allocator.inputs_from_telemetry(doc))
+    except Exception:       # noqa: BLE001
+        return None
+
+
 def _entropy_block(data_dir: Path, bus: dict) -> dict:
     out = {"permutation_entropy": None, "transfer_entropy": {"links": []}, "bocpd_change_prob": None}
     try:
@@ -185,7 +384,8 @@ def _entropy_block(data_dir: Path, bus: dict) -> dict:
         if len(qv) >= 30:
             out["permutation_entropy"] = round(float(pe.permutation_entropy(qv)), 5)
         # 후보: QQQ + 버스의 활성 종목 상위 몇 개
-        cands = [s for s in list((bus or {}).get("symbols") or {}) if s != "QQQ"][:6]
+        cands = [s for s in list((bus or {}).get("symbols") or {}) if s != "QQQ" and (data_dir / "charts" / f"{s}.json").exists()][:6]
+        cands = cands or _liquid(data_dir)       # 버스가 비었으면 거래대금 상위 차트 종목
         vix = common.load_json(data_dir / "free_data.json", {}) or {}
         links = []
         for s in cands:
@@ -245,6 +445,9 @@ def refresh(today: str | None = None) -> dict:
     doc["transfer_entropy"] = ent["transfer_entropy"]
     doc["bocpd_change_prob"] = ent["bocpd_change_prob"]
     doc["date"] = today
+    doc["vix_term_ratio"] = _vix_term_ratio(today)
+    doc["cme_futures_summary"] = _cme_summary()
+    doc["pod_allocation"] = _pod_allocation(doc, dd)
     common.save_json(dd / "telemetry.json", doc)
     hp = dd / "telemetry_history.jsonl"
     rows = []

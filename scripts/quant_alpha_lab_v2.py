@@ -635,15 +635,17 @@ def run_hypothesis(hid_key: str, spec: dict, variants: dict, primary: str, comp:
     g = vl.HoldoutGuard(n_ev, HOLDOUT_FRAC, guard_log)
     n_dev = len(g.dev_idx)
     gp, tp, sp = (np.asarray(a)[ev] for a in variants[primary])
-    gross_adj = gp - sp * BORROW_ANNUAL / 252.0          # 대차료는 1x 고정 차감(회전율 비례 아님) → 비용 검사는 보수적이지 않을 수 있음(한계)
+    # 대차료를 '회전율 환산'으로 접어 넣어 비용 배수(2x)가 매매비용과 대차료에 함께 걸리게 한다.
+    # net_1x = gp - tp_eff·ONE_WAY 와 정확히 같으므로 gauntlet 은 비용을 두 번 빼지 않는다.
+    tp_eff = tp + sp * BORROW_ANNUAL / 252.0 / ONE_WAY
     h = af.get(spec["hid"]) if record else None
     look = af.lookahead_test(signal_fn, lookahead_x, h if (h and h.get("status") == "specified") else None) if (h or not record) else None
     res = None
     reused = False
     if (not record) or (h and h.get("status") == "lookahead_tested"):
-        kw = dict(excess_matrix=exm, cost_bps=ONE_WAY * 1e4, guard=g, n_boot=300, block=10, seed=0, gross_returns=gross_adj)
+        kw = dict(excess_matrix=exm, cost_bps=ONE_WAY * 1e4, guard=g, n_boot=300, block=10, seed=0, gross_returns=gp)
         try:
-            res = af.run_gauntlet(h, netm[:, pi], tp, netm, **kw) if record else vl.gauntlet(netm[:, pi], tp, netm, **kw)
+            res = af.run_gauntlet(h, netm[:, pi], tp_eff, netm, **kw) if record else vl.gauntlet(netm[:, pi], tp_eff, netm, **kw)
         except RuntimeError as e:
             res = {"checks": {}, "passed": False, "reasons": [f"홀드아웃 재열람 금지: {e}"], "n_trials": None}
     elif h and h.get("gauntlet"):

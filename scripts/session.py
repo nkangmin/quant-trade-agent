@@ -117,10 +117,11 @@ def exit_reason(pos: dict, price: float, peak: float, minutes_to_close: float, t
         if minutes_to_close <= FLATTEN_MIN:
             return "단타 마감 청산"
     limit = modes.MODES[mode]["max_hold_days"]
-    if limit and pos.get("opened"):
+    if limit is not None and pos.get("opened"):
         try:
-            if (today - date.fromisoformat(pos["opened"])).days >= limit:
-                return f"보유기간 {limit}일 초과"
+            # 0 = 당일 정리: 당일분은 위의 마감 청산이 맡고, 하루라도 넘어간 이월분만 즉시 판다 (None = 무제한)
+            if (today - date.fromisoformat(pos["opened"])).days >= max(limit, 1):
+                return f"보유기간 {limit}일 초과" if limit else "당일 정리 원칙: 이월분 청산"
         except ValueError:
             pass
     return None
@@ -137,9 +138,19 @@ def portfolio_exit(pos: dict, day_ret: float | None, locked: bool) -> str | None
     return None
 
 
+def falsified(state: dict, prices: dict, now: datetime) -> dict:
+    """가설 무효화 신호 {종목: 사유}. 감시가 어떤 이유로든 실패하면 빈 값이고 손절·익절은 그대로 돈다."""
+    try:
+        import falsification_watchdog
+        return falsification_watchdog.run(state, prices, now)
+    except Exception as e:  # noqa: BLE001
+        print("무효화 감시 실패:", type(e).__name__, e, flush=True)
+        return {}
+
+
 def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, protect_only: bool = False,
-              winddown: bool = False) -> list[dict]:
-    """모의 장부의 보유 종목에 청산 규칙을 적용한다."""
+              winddown: bool = False, close_flatten: bool = False) -> list[dict]:
+    """모의 장부의 보유 종목에 청산 규칙을 적용한다. close_flatten: 마무리(winddown) 중에도 마감 직전 단타는 정리한다."""
     import execute_order
     import winddown as wd
     if not common.is_paper():
@@ -155,6 +166,7 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
             if day_ret <= -risk_policy.CIRCUIT_BREAKER and not s.get("breaker"):
                 write(breaker=True)
                 save_json(DATA / "breaker_day.json", {"date": now.date().isoformat(), "return": day_ret})
+        broken = falsified({"positions": state["positions"]}, prices, now)
         for t, pos in list(state["positions"].items()):
             px = prices.get(t)
             if not px:
@@ -162,10 +174,15 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
             peaks[t] = max(peaks.get(t, px), px)
             whole = portfolio_exit(pos, day_ret, bool(s.get("locked")))
             why = whole or (wd.reason(pos, px) if winddown else exit_reason(pos, px, peaks[t], minutes, now.date()))
+            if not why and winddown and close_flatten and minutes <= FLATTEN_MIN and modes.position_mode(pos) == "beast":
+                why = "단타 마감 청산"                  # 당일 정리 원칙은 마무리 중의 손실 보유보다 우선한다
+            why = why or broken.get(t)                  # 손절·익절·차단기 사유가 있으면 그쪽을 남긴다
             if not why or (protect_only and why not in ("손절", "단타 마감 청산") and not whole):
                 continue
             order = {"ticker": t, "side": "SELL", "qty": pos["qty"], "limit_price": fees.slipped("SELL", px),
-                     "stop_loss": pos.get("stop_loss"), "target": pos.get("target"), "reason": why}
+                     "stop_loss": pos.get("stop_loss"), "target": pos.get("target"), "reason": why,
+                     "decision_price": px, "arrival_price": px,        # 청산도 TCA 에 남긴다
+                     **{k: pos[k] for k in ("pod", "model_family") if pos.get(k)}}
             mode = modes.position_mode(pos)
             res = execute_order.paper_fill(state, order, mode)
             execute_order.record_trade(state, order, res, mode)
@@ -192,6 +209,20 @@ def run_futures(now: datetime) -> list[dict]:
         day_ret = day_return(state, s) if s.get("active") and s.get("start_equity") else None
         done = futures_book.guard_cycle(state, prices, day_ret, risk_policy.CIRCUIT_BREAKER, now.date())
         common.save_state(state)
+        # 가설 무효화: 손절·목표 처리를 저장한 뒤, 남은 계약만 같은 모의 청산 함수(close_position)로 정리한다
+        broken = falsified({"futures": state.get("futures")}, prices, now)
+        closed = 0
+        for f in list(state.get("futures") or []):
+            sym = f["symbol"]
+            if sym not in broken or sym not in prices:
+                continue
+            slip = futures_book.SLIPPAGE_PTS[sym] * (1 if f["side"] == "BUY" else -1)
+            r = futures_book.close_position(state, sym, prices[sym] - slip, reason=broken[sym])
+            if r["status"] == "FILLED":
+                done.append({"symbol": sym, **r})
+                closed += 1
+        if closed:
+            common.save_state(state)
     return done
 
 
@@ -517,7 +548,7 @@ def wind_down(hit: dict, now_ts: float, script=None, client=None) -> bool:
     sold = winddown.sell_pass(client=client)
     state = common.load_state()
     waiting = any(winddown.is_short(p) for p in (state.get("positions") or {}).values())
-    tail = "\n남은 단타는 마감까지 코드가 지켜보다가 손해가 아니게 되면 팝니다." if waiting else ""
+    tail = "\n남은 단타는 코드가 지켜보다가 손해가 아니게 되면 팔고, 마감 5분 전에는 손실이어도 정리합니다." if waiting else ""
     notify(winddown.message(hit, sold, state, now_ts) + tail)
     if waiting:
         script("send_telegram.py", "--journal-only", timeout=120)     # 끝까지 기다리기 전에 지금까지의 매매일지
@@ -665,7 +696,7 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
         prices = fetch_prices(sorted(set(held) | set(shadow.load()["positions"])), client)
         shadow.exits(prices, now_fn(), (close_time(now_fn().date()) - now_fn()).total_seconds() / 60)   # 규칙만 장부도 같은 규칙으로 청산
         prices = {t: p for t, p in prices.items() if t in held}      # 그림자 종목의 움직임으로 토론을 부르지 않는다
-        for x in run_exits(prices, peaks, now_fn(), winddown=bool(s.get("winddown"))):
+        for x in run_exits(prices, peaks, now_fn(), winddown=bool(s.get("winddown")), close_flatten=True):
             event = True
             msg = f"{x['why']}: {x['ticker']} ${x['price']:,.2f} · 손익 {x['pnl']:+.2f}$"
             log_step.say("19", msg)
