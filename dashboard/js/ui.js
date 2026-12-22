@@ -151,3 +151,70 @@ export function createPalette(items) {
   }
   return { show };
 }
+
+/* ---------- PC · 엔진 성능 (/api/runtime_metrics). 값이 없으면 "-". ---------- */
+const has = (v) => (num(v) === null ? null : v);
+const unit = (v, d, u) => (has(v) === null ? "-" : fx(v, d) + u);
+export const ago = (s) => (has(s) === null ? "-" : s < 90 ? `${Math.round(s)}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : s < 172800 ? `${Math.round(s / 3600)}시간 전` : `${Math.round(s / 86400)}일 전`);
+const load = (v) => (has(v) === null ? "warn" : v >= 90 ? "bad" : v >= 70 ? "warn" : "ok");
+const gauge = (label, percent, text) => meter(label, has(percent) === null ? 0 : percent / 100, text, load(percent));
+const FRESH_KO = { market_meta: "시장 메타", ta_report: "TA 보고", news_raw: "뉴스 원문", telemetry: "텔레메트리", pod_engine: "포드 엔진", portfolio_opt: "최적화" };
+const oldest = (f) => { const v = Object.values(f || {}).filter((x) => has(x) !== null); return v.length ? Math.min(...v) : null; };
+function parts(m) {
+  const d = m || {}, h = d.host || {}, e = d.engine_perf || {};
+  return { h, cpu: h.cpu || {}, mem: h.memory || {}, disk: h.disk || {}, proc: d.processes || {}, e, pf: e.portfolio || {} };
+}
+
+export function sysCompact(node, m) {
+  const { cpu, mem, disk, proc, e, pf } = parts(m), t = proc.totals || {};
+  if (!changed(node, m || null)) return node;
+  clear(node);
+  if (!m) { node.appendChild(muted("성능 지표를 아직 받지 못했습니다.")); return node; }
+  const row = (label, value, sub) => add(el("div", "sys-row"), el("span", "sys-k", label), el("b", "num", value), el("span", "muted num", sub));
+  add(node,
+    row("CPU", unit(cpu.percent, 1, "%"), `${unit(cpu.cores_logical, 0, "코어")} · Load ${fx(cpu.load_1m, 1)}`),
+    row("RAM", `${fx(mem.used_gb, 1)} / ${fx(mem.total_gb, 0)} GB`, unit(mem.percent, 0, "%")),
+    row("디스크", unit(disk.percent, 0, "%"), `여유 ${unit(disk.free_gb, 0, " GB")}`),
+    el("p", "sys-svc num", `서비스 ${t.running_count ?? "-"}/${t.total_count ?? "-"} 가동 · 총 RAM ${unit(t.rss_mb, 0, " MB")} · CPU ${unit(t.cpu_pct, 1, "%")}`),
+    el("p", "muted", "아래 성과는 모의 장부 기준"),
+    stats([["누적 수익 / 샤프", `${pct(pf.total_return, 2)} / ${fx(pf.sharpe)}`], ["MDD / 승률", `${pct(pf.mdd, 1, false)} / ${pct(pf.win_rate, 0, false)}`],
+      ["평균 TCA / 거부", `${unit(pf.avg_tca_bps, 1, "bp")} / ${pf.rejected_orders ?? "-"}`], ["시세 신선도 / SSE", `${ago(oldest(e.freshness))} / ${e.sse_streams ?? "-"}`]]));
+  return node;
+}
+
+export function pcMonitor(node, m) {
+  const { h, cpu, mem, disk, proc } = parts(m);
+  if (!changed(node, m ? { h, proc } : null)) return node;
+  clear(node);
+  if (!m) { node.appendChild(muted("성능 지표를 아직 받지 못했습니다.")); return node; }
+  const swapFrac = has(mem.swap_used_mb) === null || !has(mem.total_gb) ? null : (mem.swap_used_mb / 1024 / mem.total_gb) * 100;
+  add(node,
+    gauge("CPU", cpu.percent, unit(cpu.percent, 1, "%")),
+    gauge("RAM", mem.percent, `${fx(mem.used_gb, 1)} / ${fx(mem.total_gb, 0)} GB`),
+    gauge("Swap", swapFrac, unit(mem.swap_used_mb, 0, " MB")),
+    gauge("디스크", disk.percent, `${fx(disk.used_gb, 0)} / ${fx(disk.total_gb, 0)} GB`),
+    muted(`${h.platform || "-"} · 코어 ${cpu.cores_physical ?? "-"}P/${cpu.cores_logical ?? "-"}L · Load ${fx(cpu.load_1m)} / ${fx(cpu.load_5m)} / ${fx(cpu.load_15m)} · user ${unit(cpu.user_pct, 1, "%")} sys ${unit(cpu.sys_pct, 1, "%")} · 메모리 압력 ${mem.pressure ?? "-"}`),
+    muted(`data ${unit(disk.data_mb, 0, " MB")} · 시세 저장 ${unit(disk.market_data_mb, 0, " MB")} · 디스크 여유 ${unit(disk.free_gb, 0, " GB")}`),
+    table(["서비스", "상태", "CPU%", "RAM MB", "가동시간"], (proc.items || []).map((p) => [p.name || p.key, badge(p.running ? "가동" : "정지", p.running ? "ok" : "bad"), fx(p.cpu_pct, 1), fx(p.rss_mb, 0),
+      has(p.uptime_sec) === null ? "-" : ago(p.uptime_sec).replace(" 전", "")])));
+  return node;
+}
+
+export function enginePerf(node, m) {
+  const { e, pf } = parts(m), bm = e.benchmark || {}, best = e.research_best || null;
+  if (!changed(node, m ? e : null)) return node;
+  clear(node);
+  if (!m) { node.appendChild(muted("성능 지표를 아직 받지 못했습니다.")); return node; }
+  add(node,
+    muted(`포드 ${e.active_pod_ko || e.active_pod || "-"} · 엔진 ${e.engine_kind || "-"} · 후보 ${e.candidates_count ?? "-"} · SSE ${e.sse_streams ?? "-"}`),
+    el("h3", null, "신선도 · 지연"),
+    table(["자료", "갱신"], Object.keys(e.freshness || {}).map((k) => [FRESH_KO[k] || k, ago(e.freshness[k])])),
+    el("h3", null, "모의 포트폴리오 성과"),
+    stats([["NAV", usd(pf.nav)], ["오늘", pct(pf.day_pct, 2)], ["누적", pct(pf.total_return, 2)], ["샤프", fx(pf.sharpe)], ["MDD", pct(pf.mdd, 1, false)], ["승률", pct(pf.win_rate, 0, false)],
+      ["손익비(PF)", fx(pf.profit_factor)], ["기대값", usd(pf.expectancy)], ["청산", pf.closed_trades ?? "-"], ["거부", pf.rejected_orders ?? "-"], ["평균 TCA", unit(pf.avg_tca_bps, 1, "bp")]]),
+    el("h3", null, "벤치마크 비교"),
+    stats([["모의 누적", pct(pf.total_return, 2)], ["SPY", pct(bm.spy_return, 2)], ["QQQ", pct(bm.qqq_return, 2)]]),
+    el("h3", null, "리서치 최고 후보"),
+    best ? muted(`${best.id} · 샤프 ${fx(best.sharpe)} · MDD ${pct(best.mdd, 1, false)} · CAGR ${pct(best.cagr, 1)} · 판정 ${best.verdict || "-"} · 시도 ${best.trials ?? "-"}`) : muted("검증 결과 없음"));
+  return node;
+}

@@ -46,9 +46,7 @@
       "Bash(cat data/admins.json*)",
       "Edit(.env)",
       "Edit(data/admins.json)",
-      "Edit(data/live_armed.json)",
-      "Bash(*ai_co_dev.py*--allow-core*)",
-      "Edit(data/co_dev/**)"
+      "Edit(data/live_armed.json)"
     ]
   },
   "hooks": {

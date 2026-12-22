@@ -25,6 +25,15 @@ def log_path() -> Path:
     return common.DATA / "trade_log.jsonl"
 
 
+def view_path() -> Path:
+    """사이트가 읽는 매매일지. 시연 재현 중에는 시연 전용 파일(data/replay/demo_trade_log.jsonl)을 보여준다."""
+    try:
+        name = json.loads((log_path().parent / "replay_active.json").read_text(encoding="utf-8")).get("journal")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    return log_path().parent / "replay" / name if name == "demo_trade_log.jsonl" else log_path()
+
+
 def trade_date(now: datetime | None = None) -> str:
     """뉴욕 날짜. 한국 시간으로 자정을 넘기는 미국 정규장이 하루로 묶인다."""
     return (now or datetime.now(timezone.utc)).astimezone(NY).date().isoformat()
@@ -135,11 +144,11 @@ def log_tca(symbol: str, side: str, qty: float, fill_price: float, meta: dict) -
         print(f"[journal] TCA 기록 실패: {e}", file=sys.stderr)
 
 
-def dates() -> list[str]:
+def dates(path: Path | None = None) -> list[str]:
     """기록이 있는 거래일(오래된 것부터)."""
     found = set()
     try:
-        with open(log_path(), encoding="utf-8") as f:
+        with open(path or log_path(), encoding="utf-8") as f:
             for line in f:
                 try:
                     d = json.loads(line).get("date")
@@ -152,10 +161,10 @@ def dates() -> list[str]:
     return sorted(found)
 
 
-def load(date: str) -> list[dict]:
+def load(date: str, path: Path | None = None) -> list[dict]:
     out = []
     try:
-        with open(log_path(), encoding="utf-8") as f:
+        with open(path or log_path(), encoding="utf-8") as f:
             for line in f:
                 try:
                     r = json.loads(line)

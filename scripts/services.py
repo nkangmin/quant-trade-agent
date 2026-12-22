@@ -13,10 +13,11 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from client_comms import compose, header, section, status_tag  # noqa: E402
 from common import DATA, ROOT, load_json  # noqa: E402
 
 PIDS, LOGS = DATA / "pids", DATA / "logs"
@@ -25,6 +26,7 @@ SERVICES = {
     "dashboard": ["dashboard.py", "--no-login"],
     "market_feed": ["market_feed.py", "--loop"],
     "live_feed": ["live_feed.py"],
+    "home_feed": ["toss_home.py"],
     "news_feed": ["news_feed.py", "--loop"],
     "scheduler": ["scheduler.py"],
     "listener": ["telegram_bot_listener.py"],
@@ -86,13 +88,13 @@ def stop(name: str) -> str:
     return "껐음"
 
 
-NAMES_KO = {"dashboard": "대시보드", "market_feed": "시세 수집기", "live_feed": "실시간 시세 수집기", "news_feed": "뉴스 수집기",
+NAMES_KO = {"dashboard": "대시보드", "market_feed": "시세 수집기", "live_feed": "실시간 시세 수집기", "home_feed": "홈 화면 시세 수집기", "news_feed": "뉴스 수집기",
             "scheduler": "스케줄러", "listener": "텔레그램 리스너"}
 SITE_LOCAL = "http://127.0.0.1:8501"
 
 
 def site_remote() -> str:
-    """다른 기기용 주소. 도메인 연결이 data/ 에 적어 둔 값을 읽는다(코드와 깃에는 주소를 남기지 않는다)."""
+    """다른 기기용 주소. 도메인 연결이 data/ 에 적어 둔 값을 읽는다. 없으면 빈 값."""
     try:
         names = [x for x in (DATA / "dashboard_hosts.txt").read_text(encoding="utf-8").split() if x.endswith(".ts.net")]
     except OSError:
@@ -100,50 +102,70 @@ def site_remote() -> str:
     return f"https://{names[-1]}" if names else ""
 
 
+def address_lines() -> list[str]:
+    return [f"이 맥북 · {SITE_LOCAL}/", f"Tailscale · {site_remote() + '/' if site_remote() else '주소 미등록(data/dashboard_hosts.txt)'}"]
+
+
 def context_lines() -> list[str]:
     """안내에 덧붙일 현재 상황. 읽지 못하는 항목은 건너뛴다(알림 때문에 서버 조작이 실패하면 안 된다)."""
     out = []
     try:
-        import modes
-        from common import is_paper, load_state
+        from common import load_state
         state = load_state()
         held = ", ".join(f"{t} {p['qty']:g}주" for t, p in (state.get("positions") or {}).items()) or "없음"
-        out += [f"장부: {'모의투자' if is_paper() else '⚠️ 실전'} · 모드: {modes.MODES[modes.get_mode()]['ko']}", f"보유 종목: {held}"]
+        out.append(f"보유 종목: {held}")
+        import modes
+        out.append(f"운용 포드: {modes.PODS[modes.get_pod()]['ko']}")
         if state.get("emergency_halt"):
-            out.append("⚠️ 긴급정지 상태입니다. /resume 전에는 주문하지 않습니다.")
+            out.append(f"{status_tag('차단')} 긴급 정지 상태: /resume 전에는 주문하지 않습니다")
         from safety import market_open_local
         out.append(f"미국 장: {market_open_local()[1]}")
         import session
         if session.halted_today():
-            out.append("오늘은 손실 차단기가 작동해 세션을 다시 시작할 수 없습니다.")
+            out.append(f"{status_tag('차단')} 금일 손실 차단기 작동: 세션 재개 불가")
         if (load_json(DATA / "handover.json", {}) or {}).get("active"):
-            out.append("번역: 안티그래비티 대신 Claude 가 근무 중")
+            out.append("번역: Antigravity 대체 근무 중")
     except Exception as e:  # noqa: BLE001
         print("상황 요약 실패:", type(e).__name__, file=sys.stderr)
     return out
 
 
+def _context() -> dict:
+    """머리말의 모의/실전·pod."""
+    try:
+        import modes
+        from common import is_paper
+        return {"paper": is_paper(), "pod": f"{modes.PODS[modes.get_pod()]['ko']} pod"}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def notice(cmd: str, running: dict[str, bool], extra: list[str], now: datetime | None = None) -> str:
     """서버를 켜거나 끈 뒤의 실제 상태를 그대로 알린다."""
-    when = (now or datetime.now(timezone(timedelta(hours=9)))).strftime("%m-%d %H:%M")
     on = [n for n, v in running.items() if v]
-    marks = [f"{'✅ 켜짐' if v else '⬛ 꺼짐'}  {NAMES_KO[n]}" for n, v in running.items()]
+    marks = [f"{status_tag('가동' if v else '중지')} {NAMES_KO[n]}" for n, v in running.items()]
+    address, tail = "", []
     if cmd == "start":
         failed = [NAMES_KO[n] for n, v in running.items() if not v]
-        head = "🟢 주인님, 서버를 모두 켰습니다." if not failed else f"⚠️ 주인님, 서버를 켰지만 일부가 실행되지 않았습니다: {', '.join(failed)}"
-        tail = [f"맥북: {SITE_LOCAL}", *([f"다른 기기: {site_remote()} (Tailscale 필요)"] if site_remote() else []), "명령어 모음: /help",
-                "맥북이 잠들거나 꺼지면 멈춥니다."]
-        if "listener" in on:                     # 예전의 '리스너 시작' 알림을 여기에 합쳤다
-            tail = ["손절 감시: 60초마다 보유 종목의 손절가를 확인합니다 (텔레그램 리스너)."] + tail
+        lead = (f"주인님, {status_tag('가동')} 운용 인프라를 모두 가동했습니다." if not failed
+                else f"주인님, {status_tag('주의')} 일부 서비스가 실행되지 않았습니다: {', '.join(failed)}")
+        guard = (f"손절 보호 {status_tag('가동')} 60초 주기 (텔레그램 리스너)" if "listener" in on
+                 else f"손절 보호 {status_tag('중지')} 텔레그램 리스너 미가동")
+        address = section("접속 주소", *address_lines())
+        tail = ["지시 안내 /help", "맥북이 잠들거나 꺼지면 서비스가 멈춥니다"]
     else:
         kept = ", ".join(NAMES_KO[n] for n in on)
-        head = "🔴 주인님, 서버를 모두 껐습니다." if not on else f"🔴 주인님, 서버를 껐습니다. 계속 켜 둔 것: {kept}"
+        lead = (f"주인님, {status_tag('중지')} 운용 인프라를 모두 중지했습니다." if not on
+                else f"주인님, {status_tag('중지')} 운용 인프라를 중지했습니다. 유지 서비스: {kept}")
         if "listener" in on:
-            tail = ["텔레그램 명령과 손절 감시는 계속됩니다. /start 로 다시 시작하실 수 있습니다."]
+            guard = f"손절 보호 {status_tag('가동')} 텔레그램 지시와 손절 감시는 계속합니다"
+            tail = ["/start 로 다시 개시하실 수 있습니다"]
         else:
-            tail = ["이제 텔레그램 명령에 응답하지 않고 사이트도 열리지 않습니다.", "손절 감시도 멈춥니다.",
-                    '다시 켜려면 Claude Code 에 "서버 켜줘" 라고 해 주십시오.']
-    return "\n".join([head, f"({when} 한국시간)", "", *marks, "", *extra, "", *tail])
+            guard = f"손절 보호 {status_tag('중지')} 손절 감시도 멈춥니다"
+            tail = ["텔레그램 지시에 응답하지 않으며 사이트가 열리지 않습니다", '재가동은 Claude Code 에 "서버 켜줘" 라고 지시해 주시기 바랍니다']
+    return compose(header("인프라 상태 보고", now=now, **_context()), lead,
+                   section("위험 통제", guard), section("서비스", *marks),
+                   section("장부·시장", *extra) if extra else "", address, section("다음 조치", *tail))
 
 
 def announce(cmd: str, send=None) -> None:
@@ -158,7 +180,7 @@ def announce(cmd: str, send=None) -> None:
         out(notice(cmd, running, context_lines()))
         if cmd == "start" and running.get("listener"):       # 명령을 받을 수 있을 때만 바로 이어서 명령어 모음을 보낸다
             import telegram_session
-            out(telegram_session.HELP)
+            out(telegram_session.help_text())
     except Exception as e:  # noqa: BLE001
         print("텔레그램 안내 실패:", type(e).__name__, file=sys.stderr)
 

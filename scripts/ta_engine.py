@@ -19,13 +19,13 @@ import pandas as pd
 MIN_BARS = 60
 COST_ROUND_TRIP = 0.002          # 왕복 비용+슬리피지 0.2% 를 검증에 반영
 EDGE_MIN_N = 12
-HORIZON = {"beast": 3, "scalp": 7, "long": 30}    # 일봉 기준 최대 보유 봉 수
+HORIZON = {"beast": 3, "scalp": 7, "long": 30}    # 일봉 기준 최대 보유 봉 수. 운영은 scalp(단일 규칙) 키만 쓰고 나머지는 backtest_rules.py 비교용
 SETUP_KO = {
     "BREAKOUT": "돌파", "PULLBACK": "눌림목", "MOMENTUM_BURST": "모멘텀 버스트",
     "OVERSOLD_BOUNCE": "과매도 반등", "RANGE_REVERSION": "박스권 하단 매수",
 }
 # 2020-11~2026-11 일봉 검증(backtest_rules.py)에서 앞·뒤 기간 모두 손실이던 진입 방식은 뺐다:
-# 스윙의 눌림목·박스권 하단 매수, 장기의 과매도 반등. 스윙은 남은 방식도 평균이 마이너스라 비중을 작게 둔다.
+# scalp 의 눌림목·박스권 하단 매수, long 의 과매도 반등. scalp 는 남은 방식도 평균이 마이너스라 비중을 작게 둔다.
 MODE_SETUPS = {
     "beast": ["MOMENTUM_BURST", "BREAKOUT", "OVERSOLD_BOUNCE"],
     "scalp": ["OVERSOLD_BOUNCE", "BREAKOUT"],
@@ -358,7 +358,7 @@ def _num(x, nd=2):
 
 
 def analyze(df_daily: pd.DataFrame, df_intraday: pd.DataFrame | None = None, bench: pd.DataFrame | None = None,
-            mode: str = "long", symbol: str = "", with_edge: bool = True) -> dict:
+            mode: str = "scalp", symbol: str = "", with_edge: bool = True) -> dict:
     try:
         d = clean(df_daily)
     except ValueError as e:

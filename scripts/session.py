@@ -1,6 +1,6 @@
 """하루 투자 세션: 개장 → 라운드(에이전트) 반복 + 실시간 손절·익절 감시 → 마감 보고 → 사이트·수집기 종료.
 
-  python scripts/session.py run --mode beast      (텔레그램·웹이 launch() 로 띄운다)
+  python scripts/session.py run                  (텔레그램·웹이 launch() 로 띄운다)
   python scripts/session.py status
 
 토큰 절약: 기다리는 동안과 손절·익절 감시는 이 파이썬이 한다. 에이전트는 라운드 때만 새 `claude -p /round` 로 잠깐 부른다.
@@ -28,25 +28,96 @@ import modes  # noqa: E402
 import risk_policy  # noqa: E402
 import shadow  # noqa: E402
 import usage  # noqa: E402
+from client_comms import compose, disclaimer, header, money, pct, section, status_tag  # noqa: E402
 from common import DATA, ROOT, load_json, save_json  # noqa: E402
 from safety import NY, NYSE_EARLY_CLOSE, market_open_local, notify  # noqa: E402
 
 FILE = DATA / "session.json"
 WATCH_DIR = DATA / "watch"
 TARGET_PCT = risk_policy.DAILY_TARGET     # 하루 목표: 시작 평가자산 대비 +5%
-PLAN = {  # 라운드 간격(분), 최소 간격(분), 하루 최대 라운드 (토큰 상한)
-    "beast": {"every": 10, "gap": 5, "max": 14},   # 후보가 없으면 에이전트를 부르지 않고 횟수도 세지 않는다
-    "scalp": {"every": 90, "gap": 30, "max": 4},
-    "long": {"every": 180, "gap": 90, "max": 2},
-}
-STYLE_KO = {"beast": "단타", "scalp": "스윙", "long": "장기투자"}
+PLAN = {"every": 90, "gap": 30, "max": 4}   # 라운드 간격(분), 최소 간격(분), 하루 최대 라운드 (토큰 상한)
+STYLE_KO = {"scalp": "스윙"}
 LOCK_MIN_CONVICTION, LOCK_MIN_RR = 9, 2.5
-TRAIL_ARM, TRAIL_GIVE = 0.02, 0.012     # 야수: +2% 이상 올랐다가 고점에서 1.2% 밀리면 이익 보전 매도
-FLATTEN_MIN = 5                         # 야수 포지션은 마감 5분 전에 정리
 
 
 def read() -> dict:
     return load_json(FILE, {}) or {}
+
+
+def pod_label() -> str:
+    return f"{modes.PODS[modes.get_pod()]['ko']} pod"
+
+
+def _message(title: str, *blocks: str) -> str:
+    return compose(header(title, paper=common.is_paper(), pod=pod_label()), *blocks)
+
+
+# ---------------------------------------------------------------- 텔레그램 통지문
+def _budget_line(start) -> str:
+    amount = f" ({money(float(start) * risk_policy.RISK_BUDGET)})" if start else ""
+    return f"일 손실 예산 -{risk_policy.RISK_BUDGET:.1%}{amount} · 서킷브레이커 -{risk_policy.CIRCUIT_BREAKER:.1%}"
+
+
+def open_notice(start: float) -> str:
+    market = load_json(DATA / "market_meta.json", {}) or {}
+    return _message("개장 통지", "주인님, 금일 모의 운용을 개시합니다.",
+                    section("위험 통제", _budget_line(start), "손절·익절 실시간 감시 " + status_tag("가동")),
+                    section("운용 현황", f"편성 {pod_label()}", f"시작 NAV {money(start)}",
+                            f"국면 {market.get('regime') or '자료 없음'} · VIX {market.get('vix') or '자료 없음'}"),
+                    disclaimer())
+
+
+_EXIT_TITLES = (("손절", "위험통제 집행 통지", "자동 손절"), ("손실 차단기", "손실 차단 집행 통지", "서킷브레이커 청산"),
+                ("익절", "목표가 청산 통지", "익절 청산"), ("보유기간", "보유기간 만료 청산 통지", "7일 만기 청산"))
+
+
+def exit_notice(*, ticker: str, why: str, qty: float, price: float | None, pnl: float | None, cash: float | None,
+                stop: float | None = None, filled: bool = True, note: str | None = None) -> str:
+    """청산 집행 통지. filled=False 는 접수·실패처럼 체결이 확정되지 않은 경우."""
+    title, label = next(((t, l) for k, t, l in _EXIT_TITLES if why.startswith(k)), ("투자 가설 무효화 청산 통지", "무효화 조건 청산"))
+    tag = status_tag("체결" if filled else "주의")
+    return _message(title, f"주인님, {tag} {label} 집행 내역을 보고드립니다.",
+                    section("집행 내역", f"{ticker} {qty:g}주", f"손절가 {money(stop) if stop else '자료 없음'} / 체결가 {money(price)}",
+                            f"사유 {why}", note),
+                    section("자본 영향", f"실현손익 {money(pnl, signed=True)}", f"청산 후 현금 {money(cash)}"))
+
+
+def round_fills_notice(n: int, fills: dict[str, dict], state: dict) -> str:
+    items = [f"{status_tag('체결')} 매수 {t} {p['qty']:g}주 @ {money(p['avg_price'])}\n"
+             f"  · 손절 {money(p.get('stop_loss') or None)} · 목표 {money(p.get('target') or None)}\n"
+             f"  · 근거 {str(p.get('reason') or '자료 없음')[:150]}" for t, p in fills.items()]
+    return _message("라운드 체결 요약", f"주인님, 라운드 {n} 의 신규 체결 {len(items)}건을 보고드립니다.",
+                    section("체결 내역", *items), section("자본 현황", f"현금 {money(state.get('cash_usd'))}"))
+
+
+def lock_notice(ret: float) -> str:
+    return _message("목표 도달 통지", f"주인님, {status_tag('주의')} 일 목표 +{TARGET_PCT:.0%} 에 도달하여 매수 규율을 강화합니다.",
+                    section("위험 통제", f"신규 매수는 확신 {LOCK_MIN_CONVICTION}+ · 손익비 {LOCK_MIN_RR}+ 만 허용"),
+                    section("성과", f"당일 수익률 {pct(ret * 100)}"), disclaimer())
+
+
+def breaker_notice() -> str:
+    return _message("서킷브레이커 발동 통지",
+                    f"주인님, {status_tag('비상')} 당일 손실이 -{risk_policy.CIRCUIT_BREAKER:.1%} 에 도달했습니다.",
+                    section("위험 통제", "보유분 전량 정리를 진행합니다", "금일 신규 매수 " + status_tag("차단"),
+                            "당일 재개 및 만회 매매는 하지 않습니다"))
+
+
+def closing_notice(reason: str, state: dict, s: dict) -> str:
+    start = float(s.get("start_equity") or 0)
+    ret = day_return(state, s) if start else None
+    nav = common.equity(state, state.get("last_prices"))
+    held = ", ".join(f"{t} {p['qty']:g}주" for t, p in (state.get("positions") or {}).items()) or "없음"
+    limit = None
+    if ret is not None:
+        ok = ret > -risk_policy.DAILY_LOSS_LIMIT
+        limit = f"손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.0%} {status_tag('정상') + ' 준수' if ok else status_tag('주의') + ' 초과'}"
+    return _message("마감 보고", f"주인님, 금일 세션을 종료합니다. (사유: {reason})",
+                    section("위험·자본 보전", limit, f"서킷브레이커 {'발동' if s.get('breaker') else '미발동'}"),
+                    section("성과·집행", f"당일 수익률 {pct(None if ret is None else ret * 100)}", f"NAV {money(nav)}",
+                            f"현금 {money(state.get('cash_usd'))}", f"금일 체결 {len(state.get('trades_today') or [])}건", f"보유 {held}"),
+                    section("다음 조치", "사이트와 수집기를 중지합니다 (텔레그램 수신은 유지)", "다음 거래일 /start 로 개시해 주시기 바랍니다"),
+                    disclaimer())
 
 
 def write(**changes) -> dict:
@@ -105,23 +176,17 @@ def guard(orders: list[dict], state: dict, session: dict | None = None) -> list[
 
 # ---------------------------------------------------------------- 실시간 청산
 def exit_reason(pos: dict, price: float, peak: float, minutes_to_close: float, today: date) -> str | None:
-    mode = modes.position_mode(pos)
-    stop, target, avg = float(pos.get("stop_loss") or 0), float(pos.get("target") or 0), float(pos.get("avg_price") or 0)
+    """손절·목표·최대 보유기간. 당일 강제 청산은 없다(peak·minutes_to_close 는 호출 호환용)."""
+    stop, target = float(pos.get("stop_loss") or 0), float(pos.get("target") or 0)
     if stop and price <= stop:
         return "손절"
     if target and price >= target:
         return "익절(목표 도달)"
-    if mode == "beast":
-        if avg and peak >= avg * (1 + TRAIL_ARM) and price <= peak * (1 - TRAIL_GIVE):
-            return "이익 보전(고점 대비 밀림)"
-        if minutes_to_close <= FLATTEN_MIN:
-            return "단타 마감 청산"
-    limit = modes.MODES[mode]["max_hold_days"]
-    if limit is not None and pos.get("opened"):
+    limit = modes.MODES[modes.MODE]["max_hold_days"]
+    if pos.get("opened"):
         try:
-            # 0 = 당일 정리: 당일분은 위의 마감 청산이 맡고, 하루라도 넘어간 이월분만 즉시 판다 (None = 무제한)
-            if (today - date.fromisoformat(pos["opened"])).days >= max(limit, 1):
-                return f"보유기간 {limit}일 초과" if limit else "당일 정리 원칙: 이월분 청산"
+            if (today - date.fromisoformat(pos["opened"])).days >= limit:
+                return f"보유기간 {limit}일 초과"
         except ValueError:
             pass
     return None
@@ -133,8 +198,6 @@ def portfolio_exit(pos: dict, day_ret: float | None, locked: bool) -> str | None
         return None
     if day_ret <= -risk_policy.CIRCUIT_BREAKER:
         return "손실 차단기(당일 -2.5%)"
-    if locked and day_ret < risk_policy.PROFIT_FLOOR and modes.position_mode(pos) == "beast":
-        return "목표 수익 보전"
     return None
 
 
@@ -150,7 +213,7 @@ def falsified(state: dict, prices: dict, now: datetime) -> dict:
 
 def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, protect_only: bool = False,
               winddown: bool = False, close_flatten: bool = False) -> list[dict]:
-    """모의 장부의 보유 종목에 청산 규칙을 적용한다. close_flatten: 마무리(winddown) 중에도 마감 직전 단타는 정리한다."""
+    """모의 장부의 보유 종목에 청산 규칙을 적용한다. close_flatten 은 옛 호출 호환용이다."""
     import execute_order
     import winddown as wd
     if not common.is_paper():
@@ -174,10 +237,8 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
             peaks[t] = max(peaks.get(t, px), px)
             whole = portfolio_exit(pos, day_ret, bool(s.get("locked")))
             why = whole or (wd.reason(pos, px) if winddown else exit_reason(pos, px, peaks[t], minutes, now.date()))
-            if not why and winddown and close_flatten and minutes <= FLATTEN_MIN and modes.position_mode(pos) == "beast":
-                why = "단타 마감 청산"                  # 당일 정리 원칙은 마무리 중의 손실 보유보다 우선한다
             why = why or broken.get(t)                  # 손절·익절·차단기 사유가 있으면 그쪽을 남긴다
-            if not why or (protect_only and why not in ("손절", "단타 마감 청산") and not whole):
+            if not why or (protect_only and why != "손절" and not whole):
                 continue
             order = {"ticker": t, "side": "SELL", "qty": pos["qty"], "limit_price": fees.slipped("SELL", px),
                      "stop_loss": pos.get("stop_loss"), "target": pos.get("target"), "reason": why,
@@ -187,7 +248,8 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
             res = execute_order.paper_fill(state, order, mode)
             execute_order.record_trade(state, order, res, mode)
             peaks.pop(t, None)
-            done.append({"ticker": t, "why": why, "price": res["avg_price"], "pnl": res.get("realized_pnl") or 0})
+            done.append({"ticker": t, "why": why, "price": res["avg_price"], "pnl": res.get("realized_pnl") or 0,
+                         "qty": order["qty"], "stop": order["stop_loss"]})
         state["last_prices"].update(prices)
         common.save_state(state)
     return done
@@ -266,14 +328,15 @@ def fetch_prices(symbols: list[str], client, fallback=None, now: float | None = 
     state = read()
     if got and state.get("active") and not state.get("price_fallback"):
         write(price_fallback=True)
-        notify("⚠️ 주인님, 토스 시세를 받지 못해 야후 시세로 손절·익절을 감시합니다. 야후 시세는 늦을 수 있습니다. "
-               "토스증권 WTS 의 Open API 허용 IP 를 확인해 주십시오.")
+        notify(_message("시세 원천 전환 통지",
+                        f"주인님, {status_tag('주의')} 토스 시세를 받지 못해 야후 시세로 손절·익절을 감시합니다.",
+                        section("유의", "야후 시세는 지연될 수 있습니다", "토스증권 WTS 의 Open API 허용 IP 확인을 요청드립니다")))
     return {**out, **got}
 
 
 # ---------------------------------------------------------------- 라운드
 def due_round(now_ts: float, session: dict, event: bool) -> bool:
-    plan = PLAN[session["mode"]]
+    plan = PLAN
     n, last = int(session.get("rounds", 0)), float(session.get("last_round_ts", 0))
     if n >= plan["max"]:
         return False
@@ -398,7 +461,8 @@ def run_chief(prompt: str, runner=None) -> bool:
     runner = runner or stream_claude
     exe = web_control.claude_binary()
     if not exe:
-        notify("⚠️ claude 명령을 찾지 못해 에이전트 호출을 건너뜁니다.")
+        notify(_message("운용 시스템 통지", f"주인님, {status_tag('주의')} claude 실행 파일을 찾지 못해 에이전트 호출을 건너뜁니다.",
+                        section("위험 통제", "손절·익절 감시는 계속합니다")))
         return False
 
     def attempt(model=None):
@@ -409,7 +473,8 @@ def run_chief(prompt: str, runner=None) -> bool:
         if code == NO_CREDITS:
             if not read().get("chief_fallback"):
                 write(chief_fallback=True)
-                notify("ℹ️ 최상위 모델(Fable)은 사용 크레딧이 필요해, 이번 조율은 Opus 가 맡습니다.")
+                notify(_message("운용 시스템 통지", f"주인님, {status_tag('주의')} 최상위 모델(Fable)은 사용 크레딧이 필요합니다.",
+                                section("조치", "이번 조율은 Opus 가 대행합니다")))
             code = attempt(web_control.CHIEF_FALLBACK)
         return code == 0
     except (subprocess.SubprocessError, OSError) as e:
@@ -430,7 +495,7 @@ _scan: subprocess.Popen | None = None
 
 
 def scan_in_background(popen=None) -> bool:
-    """단타 모드의 분봉·지수 점검(토큰 미사용). 손절 감시가 멈추지 않게 뒤에서 돈다."""
+    """micro pod 의 분봉·지수 점검(토큰 미사용). 손절 감시가 멈추지 않게 뒤에서 돈다."""
     global _scan
     if _scan is not None and _scan.poll() is None:
         return False
@@ -514,10 +579,9 @@ def run_round(n: int, mode: str, script=None, runner=None):
     script("catalyst_scan.py")
     script("free_data.py", timeout=90)               # VIX·공매도 비중·거래정지 (토큰 미사용)
     collect_in_background()                      # 백오피스(코덱스) 서류작업은 뒤에서 돈다: 매매 라운드가 기다리지 않는다
-    if mode != "long":
-        script("screener.py")
+    script("screener.py")
     import engine
-    script(*engine.scan_args(mode), timeout=300)      # 모드별 엔진이 후보를 먼저 고른다 (토큰 미사용)
+    script(*engine.scan_args(mode), timeout=300)      # pod 별 엔진이 후보를 먼저 고른다 (토큰 미사용)
     script("market_feed.py", "--once", "--no-book")
     script("fetch_market_data.py")
     translate_in_background()                    # 안티그래비티 번역 서기: 사람이 읽을 뉴스 번역 (매매와 무관)
@@ -541,38 +605,32 @@ def run_round(n: int, mode: str, script=None, runner=None):
 
 # ---------------------------------------------------------------- 토큰 3% 미만: 그날 마무리
 def wind_down(hit: dict, now_ts: float, script=None, client=None) -> bool:
-    """에이전트를 멈추고 손해 없는 단타만 정리한다. 남은 단타가 있으면 True (마감까지 코드로 지켜본다)."""
+    """에이전트를 멈추고 손절 조건만 점검한다. 항상 False (더 지켜볼 당일 정리 대상이 없다)."""
     import winddown
     script = script or _script
     write(paused=True, winddown=True, status="토큰 부족: 마무리")
     sold = winddown.sell_pass(client=client)
     state = common.load_state()
-    waiting = any(winddown.is_short(p) for p in (state.get("positions") or {}).values())
-    tail = "\n남은 단타는 코드가 지켜보다가 손해가 아니게 되면 팔고, 마감 5분 전에는 손실이어도 정리합니다." if waiting else ""
-    notify(winddown.message(hit, sold, state, now_ts) + tail)
-    if waiting:
-        script("send_telegram.py", "--journal-only", timeout=120)     # 끝까지 기다리기 전에 지금까지의 매매일지
+    notify(winddown.message(hit, sold, state, now_ts))
     log_step.stage("토큰 부족 · 에이전트 휴식")
     log_step.say("20", "토큰이 3% 미만이라 토론과 매매를 멈추고 오늘을 마무리합니다.")
-    return waiting
+    return False
 
 
 # ---------------------------------------------------------------- 시작·종료
-def launch(mode_name: str, spawn=subprocess.Popen) -> str:
+def launch(mode_name: str | None = None, spawn=subprocess.Popen) -> str:
     """텔레그램·웹·예약이 부른다. 조건을 확인하고 세션 프로세스를 띄운다."""
-    mode = modes.normalize(mode_name)
-    if not mode:
-        raise ValueError("알 수 없는 모드입니다. 1(야수) 2(스윙) 3(장기) 중에서 고르세요.")
+    mode = modes.MODE                                   # mode_name 은 옛 호출 호환용
     common.load_env()
     if not common.is_paper():
         raise ValueError("실전 모드에서는 자동 세션을 시작하지 않습니다. 자동 세션은 모의투자 전용입니다.")
     if is_active():
-        raise ValueError("이미 세션이 진행 중입니다. /now 로 상태를 보거나 /stop 으로 끝내세요.")
+        raise ValueError("이미 세션이 진행 중입니다. /now 로 현황을 확인하거나 /stop 으로 종료해 주시기 바랍니다.")
     if common.load_state().get("emergency_halt"):
-        raise ValueError("긴급정지 상태입니다. /resume 후 다시 시작하세요.")
+        raise ValueError("긴급 정지 상태입니다. /resume 후 다시 지시해 주시기 바랍니다.")
     now = datetime.now(NY)
     if halted_today(now):
-        raise ValueError("오늘은 손실 차단기가 작동해 다시 시작할 수 없습니다. 다음 거래일에 시작하세요.")
+        raise ValueError("오늘은 손실 차단기가 작동해 다시 시작할 수 없습니다. 다음 거래일에 지시해 주시기 바랍니다.")
     opened, why = market_open_local(now)
     before_open = not opened and now.hour * 60 + now.minute < 9 * 60 + 30 and market_open_local(now.replace(hour=10, minute=0))[0]
     if not opened and not before_open:
@@ -582,36 +640,41 @@ def launch(mode_name: str, spawn=subprocess.Popen) -> str:
     modes.set_mode(mode)
     modes.write_brief(mode)
     (DATA / "logs").mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, str(ROOT / "scripts" / "session.py"), "run", "--mode", mode]
+    cmd = [sys.executable, str(ROOT / "scripts" / "session.py"), "run"]
     if sys.platform == "darwin":
         cmd = ["caffeinate", "-i", *cmd]                       # 맥이 잠들면 감시가 멈춘다
     with open(DATA / "logs" / "session.log", "ab") as log:
         p = spawn(cmd, cwd=str(ROOT), stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     write(active=True, mode=mode, pid=p.pid, date=now.date().isoformat(), stop=False, locked=False, paused=False, winddown=False, breaker=False, breaker_told=False, price_fallback=False, rounds=0,
           last_round_ts=0, status="시작", start_equity=None)
-    wait = "" if opened else " 개장(뉴욕 09:30)까지 기다렸다가 시작합니다."
-    return (f"모드 : {modes.MODES[mode]['ko']}\n모의투자 세션을 시작합니다.{wait}\n"
-            f"하루 목표 +{TARGET_PCT:.0%} (달성하면 확실한 기회만), 손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.0%} (-{risk_policy.CIRCUIT_BREAKER:.1%}에서 전량 정리)\n"
-            f"/now 상태 · /stop 종료")
+    wait = "" if opened else " 개장(뉴욕 09:30)까지 대기한 뒤 시작합니다."
+    return _message("모의 세션 개시 접수", f"주인님, {status_tag('가동')} 모의 세션을 개시합니다.{wait}",
+                    section("위험 통제", _budget_line(None), f"일 손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.0%} · 손절 필수"),
+                    section("운용 지침", f"일 목표 +{TARGET_PCT:.0%} (도달 시 매수 규율 강화)", "최대 7일 보유 · 당일 강제 청산 없음"),
+                    section("다음 조치", "/now 현황 · /stop 종료"), disclaimer())
 
 
 def request_stop() -> str:
     if not is_active():
-        return "진행 중인 세션이 없습니다."
+        return _message("세션 종료 접수", "주인님, 진행 중인 세션이 없습니다.")
     write(stop=True)
     (DATA / "stop.flag").write_text("stop", encoding="utf-8")
-    return "세션을 끝냅니다. 진행 중인 라운드가 끝나면 보고서를 보내고 사이트를 내립니다."
+    return _message("세션 종료 접수", f"주인님, {status_tag('승인')} 종료 지시를 접수했습니다.",
+                    section("다음 조치", "진행 중인 라운드 완료 후 보고서를 발송하고 사이트를 중지합니다"))
 
 
 def status_text() -> str:
     s = read()
     if not is_active():
-        return "진행 중인 세션이 없습니다. /start 로 시작하세요."
+        return _message("세션 현황", "주인님, 진행 중인 세션이 없습니다.", section("다음 조치", "/start 로 개시해 주시기 바랍니다"))
     state = common.load_state()
-    wait = "\n토큰 부족으로 마무리 중 (신규 매매 없음)" if s.get("winddown") else ""
-    return (f"모드 : {modes.MODES[s['mode']]['ko']}\n상태: {s.get('status')}{wait}\n라운드 {s.get('rounds', 0)}회\n"
-            f"오늘 수익률 {day_return(state, s):+.2%}{' (목표 달성, 관망 위주)' if s.get('locked') else ''}\n"
-            f"보유 {', '.join(state.get('positions') or {}) or '없음'}")
+    ret = day_return(state, s)
+    return _message("세션 현황", f"주인님, {status_tag('가동')} 모의 세션이 진행 중입니다.",
+                    section("위험 통제", _budget_line(s.get("start_equity")),
+                            "토큰 부족으로 마감 중 (신규 매매 없음)" if s.get("winddown") else None,
+                            "일 목표 도달: 매수 규율 강화" if s.get("locked") else None),
+                    section("성과·집행", f"당일 수익률 {pct(ret * 100)}", f"단계 {s.get('status') or '자료 없음'}",
+                            f"라운드 {s.get('rounds', 0)}회", f"보유 {', '.join(state.get('positions') or {}) or '없음'}"))
 
 
 def _calibrate_step() -> dict | None:
@@ -635,6 +698,7 @@ def _institutional_step(send: bool) -> list | None:
 def finalize(reason: str, send=True, script=None) -> None:
     script = script or _script
     write(status="마감 보고 중")
+    closing = closing_notice(reason, common.load_state(), read()) if send else ""   # 일마감이 체결 기록을 비우기 전에 만든다
     log_step.stage(f"{reason}: 보고서 작성")
     if send:
         script("scorecard.py", "record", timeout=120)          # 오늘 성적을 남긴 뒤 보고서를 보낸다
@@ -651,11 +715,12 @@ def finalize(reason: str, send=True, script=None) -> None:
     write(active=False, status=f"종료({reason})")
     log_step.stage("오늘 세션 종료. 에이전트 휴식")
     if send:
-        notify("🌙 오늘 세션을 마쳤습니다. 사이트와 수집기를 내립니다. 내일 /start 로 다시 시작하세요.")
+        notify(closing)
         script("services.py", "stop", timeout=60)       # 텔레그램 리스너는 남아 다음 /start 를 받는다
 
 
-def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
+def run(mode: str = modes.MODE, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
+    mode = modes.MODE
     common.load_env()
     if not common.is_paper():
         write(active=False, status="실전 모드라 중단")
@@ -678,6 +743,7 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
         state["prev_equity"] = common.equity(state, state.get("last_prices"))
         state["trades_today"] = []
         common.save_state(state)
+    notify(open_notice(float(read().get("start_equity") or 0)))
 
     from toss_api_client import TossClient
     client = TossClient(cooldown=0.3)
@@ -689,7 +755,7 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
         if s.get("stop") or common.load_state().get("emergency_halt"):
             reason = "사용자 중지" if s.get("stop") else "긴급 정지"
             break
-        if mode == "beast" and time.time() - scanned >= SCAN_EVERY and scan_in_background():
+        if modes.get_pod() == "micro" and time.time() - scanned >= SCAN_EVERY and scan_in_background():
             scanned = time.time()
         state = common.load_state()
         held = list(state.get("positions") or {})
@@ -698,25 +764,25 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
         prices = {t: p for t, p in prices.items() if t in held}      # 그림자 종목의 움직임으로 토론을 부르지 않는다
         for x in run_exits(prices, peaks, now_fn(), winddown=bool(s.get("winddown")), close_flatten=True):
             event = True
-            msg = f"{x['why']}: {x['ticker']} ${x['price']:,.2f} · 손익 {x['pnl']:+.2f}$"
-            log_step.say("19", msg)
-            notify("💱 " + msg)
+            log_step.say("19", f"{x['why']}: {x['ticker']} ${x['price']:,.2f} · 손익 {x['pnl']:+.2f}$")
+            notify(exit_notice(ticker=x["ticker"], why=x["why"], qty=x["qty"], price=x["price"], pnl=x["pnl"],
+                               stop=x.get("stop"), cash=common.load_state().get("cash_usd")))
         for x in run_futures(now_fn()):
+            import futures_report
             event = True
-            msg = f"선물 {x['reason']}: {x['symbol']} {x.get('filled_qty')}계약 {x.get('avg_price')} · 손익 {x.get('realized_pnl', 0):+.2f}$"
-            log_step.say("19", msg)
-            notify("💱 " + msg)
+            log_step.say("19", f"선물 {x['reason']}: {x['symbol']} {x.get('filled_qty')}계약 {x.get('avg_price')} · 손익 {x.get('realized_pnl', 0):+.2f}$")
+            notify(futures_report.exit_notice(x))
         for t, px in prices.items():                       # 급변하면 라운드를 앞당긴다
-            if abs(px / ref.setdefault(t, px) - 1) >= modes.MODES[mode]["price_move_pct"]:
+            if abs(px / ref.setdefault(t, px) - 1) >= modes.MODES[modes.MODE]["price_move_pct"]:
                 ref[t], event = px, True
                 log_step.say("19", f"{t} 급변 감지 ${px:,.2f}: 토론 소집")
         ret = day_return(common.load_state(), s)
         if ret >= TARGET_PCT and not s.get("locked"):
             s = write(locked=True)
-            notify(f"🎯 하루 목표 달성 {ret:+.2%}. 이제부터는 확실한 기회가 아니면 지켜봅니다.")
+            notify(lock_notice(ret))
         if read().get("breaker") and not s.get("breaker_told"):
             s = write(breaker_told=True)
-            notify(f"🛑 당일 손실이 {risk_policy.CIRCUIT_BREAKER:.1%}에 닿아 보유분을 정리하고 오늘 매매를 끝냅니다. 만회 매매는 하지 않습니다.")
+            notify(breaker_notice())
         if s.get("breaker") or read().get("breaker"):          # 차단 후: 다 팔렸으면 사후 회의 1회 → 보고하고 끝낸다
             if not (common.load_state().get("positions") or {}):
                 loss_review()
@@ -724,13 +790,9 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
                 break
             sleep(5)                                           # 아직 못 판 종목은 계속 판다
             continue
-        if s.get("winddown"):                                # 에이전트는 부르지 않는다. 남은 단타가 없으면 끝낸다
-            import winddown
-            if not any(winddown.is_short(p) for p in (common.load_state().get("positions") or {}).values()):
-                reason = "토큰 부족 마무리"
-                break
-            sleep(5)
-            continue
+        if s.get("winddown"):                                # 에이전트는 부르지 않고 끝낸다
+            reason = "토큰 부족 마무리"
+            break
         if due_round(time.time(), s, event) and (end - now_fn()).total_seconds() > 8 * 60:
             hit = usage.check(time.time())
             if hit:
@@ -754,11 +816,12 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
                     break
                 continue
             after = common.load_state().get("positions") or {}
-            for t in set(after) - before:
-                p = after[t]
-                notify(f"🟢 매수 {t} {p['qty']:g}주 @ ${p['avg_price']:,.2f} ({STYLE_KO[modes.position_mode(p)]})\n{p.get('reason', '')[:150]}")
+            fills = {t: after[t] for t in sorted(set(after) - before)}
+            if fills:
+                notify(round_fills_notice(n, fills, common.load_state()))
             if not ok:
-                notify(f"⚠️ 라운드 {n} 이 끝까지 돌지 않았습니다. 손절·익절 감시는 계속합니다.")
+                notify(_message("운용 시스템 통지", f"주인님, {status_tag('주의')} 라운드 {n} 이 끝까지 진행되지 않았습니다.",
+                                section("위험 통제", "손절·익절 감시는 계속합니다")))
             write(status="진행 중(감시)")
             log_step.stage(f"감시 중 · 오늘 {day_return(common.load_state(), read()):+.2%}")
         sleep(5)
@@ -769,16 +832,18 @@ def run(mode: str, sleep=time.sleep, now_fn=lambda: datetime.now(NY)) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["run", "status"])
-    ap.add_argument("--mode", default="beast")
+    ap.add_argument("--mode", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.cmd == "status":
         print(status_text())
         return 0
     try:
-        return run(modes.normalize(a.mode) or "beast")
+        return run()
     except Exception as e:  # noqa: BLE001
         write(active=False, status=f"오류 종료: {type(e).__name__}")
-        notify(f"🚨 세션이 오류로 멈췄습니다: {type(e).__name__}. 보유 종목의 손절 감시는 리스너가 계속합니다.")
+        notify(_message("비상 통지", f"주인님, {status_tag('비상')} 세션이 오류로 중지되었습니다: {type(e).__name__}",
+                        section("위험 통제", "보유 종목의 손절 감시는 텔레그램 수신 서비스가 가동 중이면 계속됩니다"),
+                        section("다음 조치", "/status 로 잔고와 수신 서비스를 확인해 주시기 바랍니다")))
         raise
 
 

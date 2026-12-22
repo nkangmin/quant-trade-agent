@@ -150,3 +150,86 @@ def family_available(family: str, now: float | None = None) -> bool:
 
 def family_summary() -> dict:
     return load_json(family_file(), {}) or {}
+
+
+# ── 쿼터 스냅샷(남은 한도 확인용) ──────────────────────────────
+import os  # noqa: E402
+
+LOW_LIMIT = 0.85
+GEMINI_DEFAULT_DAILY = 150
+
+
+def gemini_counter_file() -> Path:
+    return DATA / "gemini_daily_calls.json"
+
+
+def _kst_date(now: float) -> str:
+    return datetime.fromtimestamp(now, KST).strftime("%Y-%m-%d")
+
+
+def _next_kst_midnight(now: float) -> float:
+    d = datetime.fromtimestamp(now, KST)
+    return (d.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp()
+
+
+def note_gemini_call(now: float | None = None) -> int:
+    """Gemini 호출 1회를 KST 날짜별 카운터에 기록한다(gemini_client 는 수정하지 않으므로 호출하는 쪽이 부른다)."""
+    now = now or time.time()
+    j = load_json(gemini_counter_file(), {}) or {}
+    n = (int(j.get("count", 0)) if j.get("date") == _kst_date(now) else 0) + 1
+    save_json(gemini_counter_file(), {"date": _kst_date(now), "count": n})
+    return n
+
+
+def gemini_calls_today(now: float | None = None) -> int:
+    now = now or time.time()
+    j = load_json(gemini_counter_file(), {}) or {}
+    return int(j.get("count", 0)) if j.get("date") == _kst_date(now) else 0
+
+
+def gemini_daily_limit() -> int:
+    try:
+        return max(1, int(os.environ.get("GEMINI_DAILY_CALL_LIMIT", GEMINI_DEFAULT_DAILY)))
+    except ValueError:
+        return GEMINI_DEFAULT_DAILY
+
+
+def _entry(status: str, reset_at: float | None, **extra) -> dict:
+    return {"status": status, "reset_at": reset_at, "reset_kst": when_kst(reset_at) if reset_at else None, **extra}
+
+
+def quota_snapshot(now: float | None = None, usage_limit: float = LOW_LIMIT) -> dict:
+    """{ok, claude{status,reset_at,reset_kst}, gemini{...}}. status: ok | low | exhausted. 모델을 부르지 않는다."""
+    now = now or time.time()
+    windows = (load_json(cache(), {}) or {}).get("windows") or {}
+    c_status, c_reset = "ok", None
+    for name in ("five_hour", "seven_day"):
+        w = windows.get(name)
+        if not w or float(w.get("resetsAt", 0)) <= now:
+            continue
+        used = float(w.get("utilization", 0))
+        if w.get("status") == "rejected" or used >= THRESHOLD:
+            st = "exhausted"
+        elif used >= usage_limit:
+            st = "low"
+        else:
+            continue
+        if c_status == "ok" or (st == "exhausted" and c_status == "low") or (st == c_status and float(w["resetsAt"]) > (c_reset or 0)):
+            c_status, c_reset = st, float(w["resetsAt"])
+    claude = _entry(c_status, c_reset)
+
+    g = (load_json(family_file(), {}) or {}).get("gemini") or {}
+    cool = float(g.get("cooldown_until", 0))
+    calls, limit = gemini_calls_today(now), gemini_daily_limit()
+    import gemini_client
+    if not gemini_client.available():
+        gemini = _entry("exhausted", None, reason="no_key")
+    elif g.get("last_error") == "quota" and cool > now:
+        gemini = _entry("exhausted", cool, cooldown_until=cool, reason="quota_429")
+    elif calls >= limit:
+        gemini = _entry("exhausted", _next_kst_midnight(now), reason="daily_limit", calls=calls, limit=limit)
+    elif calls >= limit * LOW_LIMIT:
+        gemini = _entry("low", _next_kst_midnight(now), reason="daily_calls", calls=calls, limit=limit)
+    else:
+        gemini = _entry("ok", None, calls=calls, limit=limit)
+    return {"ok": claude["status"] == "ok" and gemini["status"] == "ok", "claude": claude, "gemini": gemini}

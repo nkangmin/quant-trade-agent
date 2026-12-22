@@ -1,8 +1,10 @@
 {
  "daily": {
-  "at": "2026-11-28T11:10:02",
-  "listed": 5600,
-  "files": 5600,
+  "at": "2026-12-18T19:00:51",
+  "exchange": "sp500",
+  "listed": 503,
+  "sp500": 503,
+  "files": 5944,
   "failed": [],
   "source": "Yahoo (조정주가)",
   "period": "10y"

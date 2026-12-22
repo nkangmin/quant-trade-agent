@@ -1,4 +1,4 @@
-"""단타(야수 모드)용 분봉 분석: 시가 범위, VWAP, 상대거래량, 갭, 지수 흐름. 매수 전용(공매도 없음).
+"""분봉 엔진(micro pod)용 분석: 시가 범위, VWAP, 상대거래량, 갭, 지수 흐름. 매수 전용(공매도 없음).
 
   python scripts/intraday.py scan           오늘 후보와 신호를 data/intraday_report.md 에 쓴다
   python scripts/intraday.py backtest       최근 약 60거래일 5분봉으로 진입 방식을 비교한다
@@ -239,10 +239,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["scan", "backtest"])
     a = ap.parse_args(argv)
-    symbols = sorted(modes.universe_for("beast"))
-    symbols = [s for s in symbols if s not in modes.LEVERAGED]
+    symbols = sorted(s for s in modes.universe_for() if modes.is_risk_asset(s) and s not in modes.INDEX_ETFS and s not in modes.LEVERAGED)
     if a.cmd == "backtest":
-        symbols = sorted(set(symbols) | {s for s in modes.universe_for("scalp") if modes.is_risk_asset(s) and s not in modes.INDEX_ETFS})
         data = fetch(symbols + ["QQQ"], "60d")
         if "QQQ" not in data:
             print("분봉을 받지 못했습니다.")

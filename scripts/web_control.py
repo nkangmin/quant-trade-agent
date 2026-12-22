@@ -32,7 +32,6 @@ JOB_FILE = DATA / "web_job.json"
 JOB_LOG = DATA / "logs" / "web_job.log"
 ACTION_LOG = DATA / "logs" / "web_actions.log"
 STATE_FILES = ("portfolio_state.json", "portfolio_state_live.json")
-MODE_NO = {"beast": "1", "scalp": "2", "long": "3"}
 PANIC_PHRASE = "전량청산"
 HEADLESS_NOTE = ("이 실행에서 PATH 의 python 은 프로젝트 .venv 파이썬이다. 명령은 허용 목록과 맞도록 'python scripts/...' 형태 그대로 실행하고, "
                  "source·cd·.venv/bin/ 접두어나 다른 명령과의 결합은 쓰지 않는다. 이 지시는 기억해 둔 메모보다 우선한다.")
@@ -146,11 +145,12 @@ def end_replay() -> str:
     return "재현을 끝내고 실시간 수집을 다시 켰습니다."
 
 
-def start_cycle(mode: str) -> str:
+def start_cycle(mode: str = "") -> str:
     import session
     _no_replay()
+    mode = mode or modes.MODE                     # 규칙은 하나뿐: 비워 두면 단일 규칙
     if not modes.normalize(mode):
-        raise Refused("알 수 없는 모드입니다.")
+        raise Refused("알 수 없는 운용 규칙입니다. 규칙은 하나뿐이니 /start 만 쓰세요.")
     if not is_paper():
         raise Refused("실전 모드에서는 웹에서 시작할 수 없습니다.")
     try:
@@ -187,10 +187,10 @@ def stop() -> str:
 def change_mode(mode: str) -> str:
     m = modes.normalize(mode)
     if not m:
-        raise Refused("알 수 없는 모드입니다.")
+        raise Refused("알 수 없는 운용 규칙입니다. 규칙은 하나뿐이니 /start 만 쓰세요.")
     running = _alive()
     if (load_json(DATA / "session.json", {}) or {}).get("active") or (running and (load_json(JOB_FILE, {}) or {}).get("kind") == "start"):
-        raise Refused("투자 사이클이 도는 중에는 모드를 바꿀 수 없습니다. '사이클 중지' 후 바꾸세요.")
+        raise Refused("투자 사이클이 도는 중에는 규칙을 바꿀 수 없습니다. '사이클 중지' 후 바꾸세요.")
     modes.set_mode(m)
     modes.write_brief(m)             # 브리프와 에이전트 사고방식 파일을 함께 갱신
     note = ""
@@ -200,7 +200,7 @@ def change_mode(mode: str) -> str:
             note = " 후보 종목과 차트분석을 새로 만드는 중입니다."
         except Refused:
             pass
-    return f"{modes.MODES[m]['ko']}로 바꿨습니다. 에이전트 사고방식과 한도가 함께 바뀝니다. 보유 종목은 그대로입니다." + note
+    return f"투자 모드는 폐지되어 {modes.MODES[m]['ko']}만 적용합니다(포드 전환을 사용하세요). 보유 종목은 그대로입니다." + note
 
 
 def mode_info() -> str:
@@ -253,9 +253,13 @@ def account_status() -> str:
     return _py("-c", code)
 
 
+# 현재 pod 로 pod_engine.json 과 engine_state.json 을 다시 만든다 (순서 고정: scan → plan)
+ENGINE_STEPS = ("pod_engines.py scan", "engine.py plan")
+
+
 def refresh_data() -> str:
     _no_replay()
-    steps = ["fetch_market_data.py", "news_feed.py"] + (["screener.py"] if modes.get_mode() != "long" else []) + ["market_feed.py --once --no-book"]
+    steps = ["fetch_market_data.py", "news_feed.py", "screener.py", "market_feed.py --once --no-book", *ENGINE_STEPS]
     runner = ("import subprocess, sys\n"
               f"for s in {steps!r}:\n"
               "    a = s.split()\n"
@@ -290,7 +294,7 @@ def set_auto_start(on: bool) -> str:
     if not on:
         return "자동 시작을 껐습니다."
     _py(str(SCRIPTS / "services.py"), "start", timeout=40)
-    return f"자동 시작을 켰습니다. 다음 개장(한국시간 {scheduler.next_run() or '확인 불가'})에 현재 모드로 모의투자를 시작합니다. 맥은 전원을 켜 두세요."
+    return f"자동 시작을 켰습니다. 다음 개장(한국시간 {scheduler.next_run() or '확인 불가'})에 현재 편성된 포드로 모의 운용을 개시합니다. 맥은 전원을 켜 두세요."
 
 
 def restart_services() -> str:
@@ -300,13 +304,16 @@ def restart_services() -> str:
 
 
 def change_pod(pod: str) -> str:
-    """포드 전환: 모드 전환과 같은 조건(사이클 중 금지). modes.set_pod 가 레거시 모드까지 맞춘다."""
+    """포드 전환: 사이클·재현·다른 작업 중에는 금지(같은 파일을 겹쳐 쓰지 않는다). modes.set_pod 가 레거시 모드까지 맞춘다."""
     p = modes.normalize_pod(pod)
     if not p:
         raise Refused("알 수 없는 포드입니다.")
+    _no_replay()
     running = _alive()
     if (load_json(DATA / "session.json", {}) or {}).get("active") or (running and (load_json(JOB_FILE, {}) or {}).get("kind") == "start"):
         raise Refused("투자 사이클이 도는 중에는 포드를 바꿀 수 없습니다. '사이클 중지' 후 바꾸세요.")
+    if running:
+        raise Refused("다른 작업이 실행 중입니다. 끝난 뒤에 포드를 바꾸세요.")
     try:
         modes.set_pod(p)
     except ValueError as e:
@@ -314,13 +321,18 @@ def change_pod(pod: str) -> str:
     legacy = modes.PODS[p]["legacy"]
     modes.write_brief(legacy)
     note = ""
-    if not running:
-        try:
-            refresh_data()
-            note = " 후보 종목과 차트분석을 새로 만드는 중입니다."
-        except Refused:
-            pass
-    return f"{modes.PODS[p]['ko']} 포드로 바꿨습니다(기본 모드 {modes.MODES[legacy]['ko']}). 보유 종목은 그대로입니다." + note
+    try:                                 # 새로고침을 못 하거나 도중에 끊겨도 이전 pod 결과가 남지 않게 바로 갱신
+        for step in ENGINE_STEPS:
+            script, *args = step.split()
+            _py(str(SCRIPTS / script), *args)
+    except (Refused, OSError, subprocess.SubprocessError):
+        note = " ⚠️ 포드 엔진 갱신에 실패했습니다. '데이터 새로고침'을 눌러 주세요."
+    try:
+        refresh_data()
+        note += " 후보 종목과 차트분석을 새로 만드는 중입니다."
+    except Refused:
+        pass
+    return f"{modes.PODS[p]['ko']} 포드로 바꿨습니다(운용 규칙 {modes.MODES[legacy]['ko']}). 보유 종목은 그대로입니다." + note
 
 
 def rehearsal() -> str:

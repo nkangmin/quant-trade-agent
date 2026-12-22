@@ -30,3 +30,9 @@ def test_bad_values_sanitized(tmp_path):
     r = research_view.build(tmp_path)
     assert r["hypotheses"][0]["status"] == "HOLD" and len(r["hypotheses"]) == 1
     assert r["trials"] == {"runs": 1, "tried": 5, "passed": 1}
+
+
+def test_status_any_case():
+    f = research_view._status
+    assert [f(x) for x in ("rejected", "Rejected", "REJECTED", "pass", "PROMOTED_PAPER", "??", None)] == [
+        "REJECTED", "REJECTED", "REJECTED", "PASS", "PASS", "HOLD", "HOLD"]

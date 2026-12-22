@@ -131,7 +131,7 @@ def snapshot(cutoff: datetime) -> dict:
     old_dyn = load_json(DATA / "universe_dynamic.json", {}) or {}
     old_meta = load_json(DATA / "market_meta.json", {}) or {}
     earnings = {**(old_meta.get("earnings") or {}), **(old_dyn.get("earnings") or {})}    # 발표 '예정일'은 미리 공개된 정보
-    pool = sorted(set(common.UNIVERSE) | set(modes.SCALP_CANDIDATES if mode != "beast" else modes.BEAST_CANDIDATES))
+    pool = sorted(set(common.UNIVERSE) | set(modes.SCALP_CANDIDATES))
     archive_live(DATA / "replay" / "live_before")
     save_json(FLAG, {"cutoff_kst": cutoff.strftime("%Y-%m-%d %H:%M"), "cutoff_ny": cutoff.astimezone(NY).strftime("%Y-%m-%d %H:%M"),
                      "ts": cutoff_ts, "ny_day": ny_day.isoformat()})
@@ -151,7 +151,7 @@ def snapshot(cutoff: datetime) -> dict:
             failed.append(f"{s}:{str(e)[:40]}")
 
     table = {s: screener.metrics(daily[s]) for s in pool if s in daily}
-    ranked = screener.rank("scalp" if mode == "long" else mode, {s: table.get(s) for s in pool})
+    ranked = screener.rank(mode, {s: table.get(s) for s in pool})
     dynamic = {"built_at": cutoff.isoformat(), "symbols": {mode: ranked if len(ranked) >= 5 else []},
                "earnings": earnings, "notes": {}, "trending": {}}
     tradable = [s for s in modes.universe_for(mode, dynamic) if s in minutes]

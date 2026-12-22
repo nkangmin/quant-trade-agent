@@ -1,15 +1,16 @@
 <!doctype html>
-<html lang="ko" data-colors="kr">
+<html lang="ko" data-colors="toss">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <meta name="robots" content="noindex,nofollow">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Quant Agent">
-<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101013" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
 <title>Quant Agent</title>
 <link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -17,10 +18,11 @@
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/layout.css">
 <link rel="stylesheet" href="/css/components.css">
+<link rel="stylesheet" href="/css/home.css">
 </head>
 <body>
 <p class="boot-fail">화면 파일을 불러오지 못했습니다. Chrome 이나 Safari 에서 이 주소를 열고, 광고 차단 확장 프로그램을 끈 뒤 새로고침하세요.</p>
-<a class="skip" href="#feed">대화방으로 건너뛰기</a>
+<a class="skip" href="#main">본문으로 건너뛰기</a>
 
 <div id="login" class="login" hidden>
   <form id="loginForm" class="login-card" autocomplete="on">
@@ -37,11 +39,20 @@
 
 <div id="app" class="shell" hidden>
 <header class="topbar">
-  <h1 class="brand">Quant Agent</h1>
-  <div class="bar-state" id="barState" aria-live="polite"></div>
+  <h1 class="brand"><svg class="brand-mark" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" focusable="false"><path d="M11 1.5 19.2 6.2v9.6L11 20.5 2.8 15.8V6.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M6 13.5 9 10l2.6 2.2L16 7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="7.5" r="1.4" fill="currentColor"/></svg><span class="brand-name">Quant Agent</span></h1>
+  <nav class="tabs" aria-label="작업 공간">
+    <button type="button" class="tab" id="pageHome" aria-pressed="true">홈</button>
+    <button type="button" class="tab" id="pageTrade" aria-pressed="false">운용 데스크<span class="badge acc" id="navTradeBadge" hidden></span></button>
+    <button type="button" class="tab" id="pageMarket" aria-pressed="false">마켓·차트<span class="badge acc" id="navMarketBadge" hidden></span></button>
+    <button type="button" class="tab" id="pageTelemetry" aria-pressed="false">AI 메시<span class="badge acc" id="navTelemetryBadge" hidden></span></button>
+    <button type="button" class="tab" id="pageResearch" aria-pressed="false">리서치·보고서<span class="badge acc" id="navResearchBadge" hidden></span></button>
+    <button type="button" class="tab" id="drawerSettings" aria-haspopup="dialog">설정 <i class="dot ok" id="settingsDot"></i></button>
+  </nav>
   <div class="bar-actions">
+    <span class="pill book paper" id="bookPill"><i class="dot"></i><span id="bookText">모의투자</span></span>
+    <span class="pill halt" id="haltPill" role="alert" hidden>긴급정지</span>
     <span class="pill sse" id="sseDot" data-state="connecting" role="status" aria-label="실시간 연결 상태"><i class="dot"></i><span id="sseText">연결 중</span></span>
-    <button type="button" class="ghost" id="paletteBtn" aria-haspopup="dialog" aria-label="명령 검색 (⌘K)">⌘K</button>
+    <button type="button" class="searchbox" id="drawerPalette" aria-label="종목·명령 검색"><span aria-hidden="true">⌕</span><kbd>/</kbd><span class="search-hint">를 눌러 검색하세요</span></button>
   </div>
 </header>
 
@@ -50,28 +61,66 @@
   <p class="replay-tag" id="replayTag" hidden></p>
 </div>
 
-<nav class="tabbar" aria-label="화면 선택">
-  <button type="button" id="pageTrade" aria-pressed="true"><span class="ic" aria-hidden="true">◎</span>운용 데스크</button>
-  <button type="button" id="pageMarket" aria-pressed="false"><span class="ic" aria-hidden="true">⌁</span>마켓·차트</button>
-  <button type="button" id="pageTelemetry" aria-pressed="false"><span class="ic" aria-hidden="true">✦</span>AI 메시</button>
-  <button type="button" id="pageResearch" aria-pressed="false"><span class="ic" aria-hidden="true">▤</span>리서치·보고서</button>
-  <button type="button" id="pageSystem" aria-pressed="false"><span class="ic" aria-hidden="true">⚙</span>제어·진단</button>
-</nav>
+
 
 <main class="main" id="main">
 
+<div class="view home" id="homeView" hidden aria-label="홈 · 시장">
+  <div class="mstatus"><span id="mktStatus"></span><span class="muted" id="homeNote" role="status"></span></div>
+  <div class="hero">
+    <div class="icards" id="idxCards" aria-label="주요 지수"></div>
+    <aside class="sched"><h2>주요 일정</h2><ul id="schedList"></ul><p class="src">출처: 토스 장 운영 달력 · yfinance 실적 발표 예정일 (경제지표 일정은 수집원 없음)</p></aside>
+  </div>
+  <div class="htabs" role="tablist" aria-label="시장 보기">
+    <button type="button" role="tab" id="htChart" data-h="chart" aria-selected="true">실시간 차트</button>
+    <button type="button" role="tab" id="htSector" data-h="sector" aria-selected="false">지금 뜨는 산업</button>
+    <button type="button" role="tab" id="htFlow" data-h="flow" aria-selected="false">외국인·기관 매매 동향</button>
+  </div>
+  <div class="hbody">
+    <section class="hmain">
+      <div class="filters">
+        <div class="chipset" id="fCountry" role="group" aria-label="시장"><button type="button" data-v="all" aria-pressed="true">전체</button><button type="button" data-v="kr" aria-pressed="false">국내</button><button type="button" data-v="us" aria-pressed="false">해외</button></div>
+        <div class="chipset" id="fKind" role="group" aria-label="정렬 기준"><button type="button" data-v="tamount" aria-pressed="true">토스증권 거래대금</button><button type="button" data-v="tvolume" aria-pressed="false">토스증권 거래량</button><button type="button" data-v="amount" aria-pressed="false">거래대금</button><button type="button" data-v="volume" aria-pressed="false">거래량</button><button type="button" data-v="gainers" aria-pressed="false">급상승</button><button type="button" data-v="losers" aria-pressed="false">급하락</button></div>
+        <select id="fDuration" aria-label="기간"><option value="realtime">실시간</option><option value="1d">1일</option><option value="1w">1주</option><option value="1mo">1개월</option></select>
+      </div>
+      <div id="homeList"></div>
+      <p class="src" id="listSrc"></p>
+    </section>
+    <aside class="hside" id="stockPanel" aria-label="선택한 종목">
+      <div class="sp-head" id="spHead"></div>
+      <div class="btn-row"><button type="button" class="btn" id="spDetail" hidden>상세 차트·호가 보기</button></div>
+      <p class="sp-label">일봉</p>
+      <div id="spChart" class="sp-chart" role="img" aria-label="선택한 종목의 일봉과 거래량"></div>
+      <div id="spInfo"></div>
+      <h3>관련 뉴스</h3><ul id="spNews" class="sp-news"></ul>
+      <p class="src">시세·호가·체결: 토스 Open API · 뉴스: 뉴스 수집기(보유·관심 종목)</p>
+    </aside>
+  </div>
+  <div class="tickerbar" id="tickerBar" aria-label="지수 띠"></div>
+</div>
+
 <div class="view desk" id="tradeLayout" aria-label="운용 데스크">
-  <div class="col">
+  <div class="kpis">
     <section class="card equity-card">
       <p class="eyebrow">총자산 (NAV)</p>
       <p class="equity-value num" id="equityValue">-</p>
       <p class="num" id="equitySub"></p>
+      <span class="pill num" id="cashPill" hidden></span>
+    </section>
+    <section class="card">
+      <p class="eyebrow">일일 위험 규율 (-3% / +5%)</p>
       <div class="goal" id="goalBox" hidden>
         <p class="goal-label num" id="goalLabel"></p>
-        <div class="goal-track" role="img" aria-label="오늘 수익률 위치: 왼쪽 끝 손실 한도, 오른쪽 끝 이익 목표"><span class="goal-zero"></span><span class="goal-dot" id="goalDot"></span></div>
-        <div class="goal-ends num"><span>손실 한도 -3%</span><span>목표 +5%</span></div>
+        <div class="goal-track" role="img" aria-label="오늘 수익률 위치: 왼쪽 끝 손실 한도, 오른쪽 끝 이익 목표"><span class="goal-breaker" id="goalBreaker" title="-2.5% 전량 정리선"></span><span class="goal-zero" id="goalZero"></span><span class="goal-dot" id="goalDot"></span></div>
+        <div class="goal-ends num"><span>-3% 한도 · -2.5% 정리</span><span>목표 +5%</span></div>
         <p class="goal-note num" id="goalNote"></p>
       </div>
+      <p class="muted" id="goalEmpty">장부가 아직 없습니다.</p>
+    </section>
+    <section class="card">
+      <p class="eyebrow">국면 · 주식 비중 상한</p>
+      <p class="regime-line"><span class="badge dim" id="regimeBadge">-</span> <span class="num" id="regimeInfo"></span></p>
+      <p class="muted" id="usSession"></p>
       <div class="gauge" id="gauge" hidden>
         <p class="gauge-label" id="gaugeLabel"></p>
         <div class="gauge-track"><span class="gauge-fill" id="gaugeFill"></span><span class="gauge-tick" id="gaugeTick"></span></div>
@@ -79,28 +128,64 @@
       </div>
     </section>
     <section class="card">
-      <div class="card-head"><h2>포드 배분</h2><button type="button" class="ghost" id="podSheetBtn" aria-haspopup="dialog">포드 바꾸기</button></div>
+      <div class="card-head"><p class="eyebrow">운용 포드 · 배분</p><button type="button" class="ghost" id="podSheetBtn" aria-haspopup="dialog">포드 전환</button></div>
       <p class="news-line" id="podNow"></p>
       <div id="podAlloc"></div>
     </section>
-    <section class="card"><h2>감시 경보</h2><div id="watchdog"></div></section>
-    <section class="card"><h2>시장</h2><div id="marketBox"></div></section>
-  </div>
-  <div class="col">
-    <section class="card"><h2>보유 종목</h2><div id="holdings"></div></section>
-    <section class="card"><h2>오늘의 주문</h2><div id="orders"></div></section>
-  </div>
-  <div class="col">
     <section class="card">
-      <h2>오늘의 진행</h2>
+      <p class="eyebrow">에이전트 투입 현황</p>
+      <p class="deploy-count num" id="deployCount">-</p>
+      <p class="news-line num" id="deployProviders"></p>
       <p class="news-line" id="stageNow"></p>
       <p class="muted" id="stepsSummary"></p>
-      <ol class="steps" id="steps"></ol>
+      <div class="btn-row"><button type="button" class="cmd primary" data-cmd="start" id="sessionBtn" data-paper>▶ 세션 개시</button><button type="button" class="btn" id="sessionSetupBtn" aria-haspopup="dialog">⚙ 제어·진단 설정</button></div>
     </section>
-    <section class="card" id="workCard" hidden>
-      <h2>작업 현황 (실시간)</h2>
-      <ol class="work" id="work" aria-live="polite"></ol>
+  </div>
+  <div class="war">
+    <section class="card zone zone-roster" aria-label="에이전트 작전 편성판">
+      <h2>에이전트 작전 편성판</h2>
+      <ol class="stepper" id="stepper"></ol>
+      <div class="seg" role="group" aria-label="편성 필터">
+        <button type="button" id="rosterPlanned" aria-pressed="true">투입 예정/활성</button>
+        <button type="button" id="rosterAll" aria-pressed="false">전체 32명</button>
+      </div>
+      <div class="chips" role="group" aria-label="AI 공급자 필터" id="provFilter">
+        <button type="button" id="provAll" data-prov="all" aria-pressed="true">전체</button>
+        <button type="button" id="provClaude" data-prov="claude" aria-pressed="false">Claude</button>
+        <button type="button" id="provGemini" data-prov="gemini" aria-pressed="false">Gemini</button>
+        <button type="button" id="provAntigravity" data-prov="antigravity" aria-pressed="false">Antigravity</button>
+        <button type="button" id="provCodex" data-prov="codex" aria-pressed="false">Codex</button>
+      </div>
+      <div id="roster"></div>
     </section>
+    <section class="card zone zone-floor" aria-label="실시간 에이전트 소통 플로어">
+      <div class="card-head"><h2>실시간 에이전트 소통 플로어</h2><span class="pill" id="pulse">대기 중</span></div>
+      <div class="floor-tools">
+        <div class="seg" role="tablist" aria-label="대화방 채널">
+          <button type="button" role="tab" id="tabTrade" aria-selected="true" aria-controls="feed">투자 토론 <span id="countTrade">0</span></button>
+          <button type="button" role="tab" id="tabDev" aria-selected="false" aria-controls="feed">개발 회의 <span id="countDev">0</span></button>
+          <button type="button" role="tab" id="tabWork" aria-selected="false" aria-controls="work">작업 로그</button>
+        </div>
+        <button type="button" class="btn" id="replayBtn">토론 다시 보기</button>
+      </div>
+      <div class="seg" role="group" aria-label="발언 필터" id="feedFilter">
+        <button type="button" id="fltAll" data-filter="all" aria-pressed="true">전체</button>
+        <button type="button" id="fltDebate" data-filter="debate" aria-pressed="false">토론·반박</button>
+        <button type="button" id="fltOrders" data-filter="orders" aria-pressed="false">주문안·승인/VETO</button>
+      </div>
+      <div class="anip-strip" id="anipStrip" aria-label="ANIP 융합과 오늘의 VETO"></div>
+      <p class="muted" id="roomNote"></p>
+      <ol class="feed" id="feed" role="tabpanel" aria-live="polite" tabindex="0"></ol>
+      <div id="workCard" hidden><ol class="work" id="work" aria-live="polite"></ol></div>
+      <p class="muted floor-foot">직접 주문을 입력하는 기능은 없습니다. 실전 주문 승인과 실전 청산은 터미널·텔레그램에서만 합니다.</p>
+    </section>
+    <div class="zone zone-book" aria-label="포트폴리오 · 주문 · 리스크 감시">
+      <section class="card"><h2>보유 종목</h2><div id="holdings"></div></section>
+      <section class="card"><h2>오늘의 주문</h2><div id="orders"></div></section>
+      <section class="card" id="watchCard"><h2>감시 경보</h2><div id="watchdog"></div></section>
+      <section class="card" id="sysCard"><h2>시스템 · 엔진 성능</h2><div id="sysBox"></div></section>
+      <section class="card"><h2>시장</h2><div id="marketBox" class="mini-grid"></div></section>
+    </div>
   </div>
 </div>
 
@@ -109,7 +194,6 @@
     <input id="symSearch" type="search" maxlength="6" placeholder="종목 조회 (예: AAPL) 후 Enter" aria-label="종목코드를 입력해 차트 보기" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search">
     <nav class="ticker-tabs" id="tickerTabs" aria-label="투자한 종목 (키보드 1~9)"></nav>
   </div>
-  <div class="strip" id="micro" aria-label="미시구조 지표"></div>
   <div class="seg" role="tablist" aria-label="마켓 정보" id="marketSeg">
     <button type="button" role="tab" id="paneChart" data-pane="chart" aria-selected="true">차트</button>
     <button type="button" role="tab" id="paneNews" data-pane="news" aria-selected="false">뉴스·공시</button>
@@ -135,8 +219,7 @@
             <select id="chartType" aria-label="차트 종류"><option value="candle">캔들</option><option value="line">선</option><option value="area">영역</option></select>
             <select id="oscSel" aria-label="보조지표"><option value="none">보조지표 없음</option><option value="rsi">RSI</option><option value="macd">MACD</option><option value="stoch">스토캐스틱</option></select>
             <button type="button" class="btn lock" id="lockBtn" aria-pressed="false">스크롤 잠금</button>
-            <button type="button" class="btn" id="colorBtn">색상 한국식</button>
-          </div>
+            </div>
           <details><summary>지표·도구</summary>
             <div class="tools2">
               <label class="chk"><input type="checkbox" id="optMa" checked> 이평 5·20·60·120</label>
@@ -159,36 +242,30 @@
         <p class="chart-foot"><span id="chartSrc"></span><span>차트: TradingView Lightweight Charts™ <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">tradingview.com</a></span></p>
       </section>
       <section class="card book" id="book" aria-label="호가창"></section>
+      <section class="card book tapecard" id="tapeCard" aria-label="실시간 체결"></section>
       <section class="card wide"><h2>차트분석</h2><div id="ta"></div></section>
+      <div class="strip wide" id="micro" aria-label="미시구조 지표"></div>
     </div>
   </div>
   <section class="card" id="paneBody" role="tabpanel" hidden></section>
 </div>
 
-<div class="view" id="telemetry" hidden aria-label="AI 메시 · 인지 메시">
-  <section class="card">
-    <h2>AI 인지 스트림</h2>
+<div class="view bento" id="telemetry" hidden aria-label="AI 메시 · 인지 메시">
+  <section class="card b2"><h2>AI 인지 스트림</h2>
     <div class="stream" id="beliefStream" aria-live="polite"></div>
+    <div id="anipCards" class="mesh-cards"></div>
+    <div id="signalPreview"></div>
   </section>
-  <div id="anipCards" class="mesh-cards"></div>
-  <div class="rgrid">
-    <section class="card"><h2>모델 교정 점수판</h2><div id="calib"></div></section>
-    <section class="card"><h2>AI 토큰 남은 양 (실시간)</h2><div id="aiUsage"></div></section>
-  </div>
-  <div class="rgrid" id="teleGrid"></div>
-  <details class="card" id="legacyLog">
-    <summary>에이전트 대화 기록</summary>
-    <div class="stack">
-      <div class="seg" role="tablist" aria-label="대화방 채널">
-        <button type="button" role="tab" id="tabTrade" aria-selected="true" aria-controls="feed">투자 토론 <span id="countTrade">0</span></button>
-        <button type="button" role="tab" id="tabDev" aria-selected="false" aria-controls="feed">개발 회의 <span id="countDev">0</span></button>
-      </div>
-      <div class="btn-row"><button type="button" class="btn" id="replayBtn">토론 다시 보기</button></div>
-      <p class="muted" id="roomNote"></p>
-      <ol class="feed" id="feed" role="tabpanel" aria-live="polite" tabindex="0"></ol>
-      <p class="muted">직접 주문을 입력하는 기능은 없습니다. 실전 주문 승인과 실전 청산은 터미널·텔레그램에서만 합니다.</p>
-    </div>
-  </details>
+  <section class="card b2"><h2>4개 AI 조직 · 실시간 쿼터와 상태</h2><div id="aiUsage"></div></section>
+  <section class="card b2"><h2>동적 라우팅 · 핸드오버 정책</h2><div id="routingBox"></div></section>
+  <section class="card b3"><h2>투자 엔진 실시간 성능</h2><div id="perfBoxMesh"></div></section>
+  <section class="card b3"><h2>PC 하드웨어 &amp; 프로세스 모니터</h2><div id="pcBox"></div></section>
+  <section class="card b2"><h2>HMM 4국면 · BOCPD · VIX 기간구조</h2><div id="regimeBox"></div></section>
+  <section class="card b2"><h2>RMT 흡수율 · 엔트로피 · 전이정보</h2><div id="rmtBox"></div></section>
+  <section class="card b2"><h2>모델 교정 점수판 · 평가 예산</h2><div id="calib"></div><div id="evalBox"></div></section>
+  <section class="card b2"><h2>알파 팩토리 7단계 관문</h2><div id="gateBox"></div></section>
+  <section class="card b2"><h2>포드 배분 · AI 모델 구성비</h2><div id="mixBox"></div></section>
+  <section class="card b2"><h2>CME 선물 노출 · 가설 무효화 감시</h2><div id="cmeBox"></div></section>
 </div>
 
 <div class="view" id="research" hidden aria-label="리서치·보고서">
@@ -207,14 +284,16 @@
   <div class="col" id="segDsl" hidden>
     <section class="card">
       <h2>자율 DSL 가설 (AST 탐색)</h2>
-      <div class="btn-row"><button type="button" class="cmd primary" data-cmd="run_alpha_dsl" data-paper>진화 실행</button></div>
+      <div class="btn-row"><button type="button" class="cmd primary" data-cmd="run_alpha_dsl" data-paper>알파 DSL 탐색 실행</button></div>
+      <p class="muted job-note" role="status"></p>
       <div id="dslBox"></div>
     </section>
   </div>
   <div class="col" id="segOpt" hidden>
     <section class="card">
       <h2>포트폴리오 최적화</h2>
-      <div class="btn-row"><button type="button" class="cmd" data-cmd="run_portfolio_opt" data-paper>최적화 실행</button><button type="button" class="cmd" data-cmd="run_pod_scan" data-paper>포드 후보 스캔</button></div>
+      <div class="btn-row"><button type="button" class="cmd" data-cmd="run_portfolio_opt" data-paper>포트폴리오 최적화 실행</button><button type="button" class="cmd" data-cmd="run_pod_scan" data-paper>포드 후보 스캔</button></div>
+      <p class="muted job-note" role="status"></p>
       <div id="optBox"></div>
     </section>
     <section class="card"><h2>체결 비용 분석 (TCA)</h2><div id="tcaBox"></div></section>
@@ -233,7 +312,6 @@
             <button type="button" data-kind="monthly" aria-pressed="false">월간</button>
             <button type="button" data-kind="other" aria-pressed="false">기타</button>
           </div>
-          <div class="btn-row"><button type="button" class="cmd" id="rehearsalBtn" data-paper>모의 리허설 실행</button></div>
         </div>
         <div id="repList"></div>
       </section>
@@ -246,24 +324,52 @@
   <div class="col" id="segPerf" hidden><section class="card"><h2>성과</h2><div id="perfBox"></div></section></div>
 </div>
 
-<div class="view" id="system" hidden aria-label="시스템·진단">
-  <h2 class="eyebrow">시스템·진단</h2>
-  <section class="card">
+</main>
+</div>
+
+<div class="toast-host"><span class="cmd-msg" id="cmdMsg" role="status" aria-live="polite"></span></div>
+
+<dialog id="settingsDlg" class="settings-modal" aria-labelledby="settingsTitle">
+  <div class="set-head">
+    <h2 id="settingsTitle">제어 및 진단 센터</h2>
+    <span class="pill paper" id="settingsBadge">모의투자</span>
+    <p class="muted job-note" role="status"></p>
+    <p class="muted" id="settingsMsg" role="status"></p>
+    <button type="button" class="ghost" id="settingsClose">닫기 (Esc)</button>
+  </div>
+  <div class="set-body">
+    <div class="set-rail" role="tablist" aria-label="설정 구분" id="setRail">
+      <button type="button" role="tab" id="setTabCtl" data-cat="setCtl" aria-selected="true">운용 제어 · 세션</button>
+      <button type="button" role="tab" id="setTabAna" data-cat="setAna" aria-selected="false">분석 · 텔레메트리 실행</button>
+      <button type="button" role="tab" id="setTabRules" data-cat="setRules" aria-selected="false">운용 규칙 · 포드 · 브로커</button>
+      <button type="button" role="tab" id="setTabDoc" data-cat="setDoc" aria-selected="false">시스템 점검 (Doctor)</button>
+      <button type="button" role="tab" id="setTabSvc" data-cat="setSvc" aria-selected="false">서비스 · 데이터 무결성</button>
+      <button type="button" role="tab" id="setTabPc" data-cat="setPc" aria-selected="false" aria-controls="setPc">PC · 엔진 성능</button>
+      <button type="button" role="tab" id="setTabOrg" data-cat="setOrg" aria-selected="false">펀드 조직도 (AI 4개 조직)</button>
+    </div>
+    <div class="set-panes">
+      <div class="col set-pane" id="setCtl" role="tabpanel">
+        <section class="card">
     <h2>화면 장부</h2>
     <div class="seg" role="group" aria-label="장부 선택">
       <button type="button" id="viewPaper" aria-pressed="true">모의투자</button>
       <button type="button" id="viewLive" aria-pressed="false">실전</button>
     </div>
-    <p class="muted" id="viewNote">조작은 모의투자에만 적용됩니다. 실전 화면은 읽기용입니다.</p>
+    <div class="row pref-row">
+          <span class="eyebrow">테마</span>
+          <div class="seg" role="group" aria-label="화면 테마" id="themeSeg">
+            <button type="button" id="themeDark" data-theme-set="dark" aria-pressed="true">다크</button>
+            <button type="button" id="themeLight" data-theme-set="light" aria-pressed="false">라이트</button>
+            <button type="button" id="themeSystem" data-theme-set="system" aria-pressed="false">시스템</button>
+          </div>
+          <button type="button" class="ghost" id="colorBtn" aria-label="상승·하락 색 바꾸기">색 US</button>
+        </div>
+        <p class="muted" id="viewNote">조작은 모의투자에만 적용됩니다. 실전 화면은 읽기용입니다.</p>
   </section>
-  <div class="sgrid">
-    <section class="card stack">
+<section class="card stack">
       <h2>운용 포드와 세션</h2>
       <label class="field">운용 포드<select id="podSel" aria-label="운용 포드 선택"></select></label>
-      <details class="mode-legacy">
-        <summary id="modeSum">투자 모드</summary>
-        <select id="modeSel" aria-label="투자 모드 선택 (방어 포드는 운용 포드에서만 해제)"><option value="beast">1 · 야수 모드 (단타)</option><option value="scalp">2 · 스윙 모드</option><option value="long">3 · 장기투자 모드</option></select>
-      </details>
+      <p class="muted" id="modeSum">운용 규칙: 단일 규칙(최대 7일 보유, 당일 강제 청산 없음)</p>
       <div class="cmd-grid">
         <button type="button" class="cmd primary" data-cmd="start" id="startBtn" data-paper>▶ 투자 시작 /start</button>
         <button type="button" class="cmd" data-cmd="stop">■ 사이클 중지</button>
@@ -271,36 +377,55 @@
         <button type="button" class="cmd" data-cmd="resume" data-paper>중단 해제 /resume</button>
         <button type="button" class="cmd danger" data-cmd="panic_sell" data-paper>전량 청산(모의)</button>
         <button type="button" class="cmd danger" data-cmd="shutdown">전체 종료 /stop</button>
-        <button type="button" class="cmd" data-cmd="mode_info">모드 확인 /mode</button>
+        <button type="button" class="cmd" data-cmd="mode_info">규칙 확인 /mode</button>
         <button type="button" class="cmd" data-cmd="status">계좌 현황 /status</button>
         <button type="button" class="cmd" data-cmd="send_journal">매매일지 텔레그램 전송</button>
         <button type="button" class="cmd" data-cmd="refresh">데이터 새로고침</button>
-        <button type="button" class="cmd" data-cmd="run_pod_scan" data-paper>포드 후보 스캔</button>
-        <button type="button" class="cmd" data-cmd="run_portfolio_opt" data-paper>포트폴리오 최적화</button>
-        <button type="button" class="cmd" data-cmd="refresh_telemetry" data-paper>텔레메트리 갱신</button>
         <button type="button" class="cmd" data-cmd="end_replay" id="endReplay" hidden>재현 끝내고 실시간 복귀</button>
       </div>
       <label class="chk"><input type="checkbox" id="autoStart"> 개장 시 자동 시작</label>
-      <p class="muted" id="jobNote"></p>
-      <button type="button" class="btn" id="orgBtn" aria-haspopup="dialog">조직도</button>
+      <p class="muted job-note" id="jobNote"></p>
+      <button type="button" class="btn" id="orgBtn">조직도</button>
     </section>
-    <section class="card"><h2>모드 규칙</h2><div id="modeCard"></div></section>
-    <section class="card">
+      </div>
+      <div class="col set-pane" id="setAna" role="tabpanel" hidden>
+      <section class="card stack" id="analysisStrip">
+    <h2>분석·텔레메트리 실행</h2>
+    <div class="cmd-grid">
+      <button type="button" class="cmd" data-cmd="run_alpha_dsl" data-paper>알파 DSL 탐색 실행</button>
+      <button type="button" class="cmd" data-cmd="run_portfolio_opt" data-paper>포트폴리오 최적화 실행</button>
+      <button type="button" class="cmd" data-cmd="run_pod_scan" data-paper>포드 후보 스캔</button>
+      <button type="button" class="cmd" data-cmd="refresh_telemetry" data-paper>텔레메트리 갱신</button>
+    </div>
+    <div class="btn-row"><button type="button" class="cmd" id="rehearsalBtn" data-paper>모의 리허설 실행</button></div>
+    <p class="muted job-note" role="status"></p>
+    <pre class="job-log" id="jobLog"></pre>
+  </section>
+      </div>
+      <div class="col set-pane" id="setRules" role="tabpanel" hidden>
+      <section class="card"><h2>운용 규칙</h2><div id="modeCard"></div></section><section class="card"><h2>포드·거래소·브로커 경로</h2><div id="sysPods"></div></section>
+      </div>
+      <div class="col set-pane" id="setDoc" role="tabpanel" hidden>
+      <section class="card">
       <h2>점검 (doctor)</h2>
       <p class="muted" id="docMeta">불러오는 중입니다.</p>
       <div class="btn-row"><button type="button" class="cmd" id="docRefresh">점검 결과 새로 읽기</button></div>
       <div id="docRows"></div>
     </section>
-    <section class="card"><h2>포드·거래소·브로커 경로</h2><div id="sysPods"></div></section>
-    <section class="card"><h2>서비스·최근 기록</h2><div id="services"></div></section>
-    <section class="card"><h2>데이터 무결성</h2><div id="integrity"></div></section>
-    <section class="card"><h2>AI 공동개발 (Co-Dev)</h2><div id="coDev"></div></section>
+      </div>
+      <div class="col set-pane" id="setSvc" role="tabpanel" hidden>
+      <section class="card"><h2>서비스·최근 기록</h2><div id="services"></div></section><section class="card"><h2>데이터 무결성</h2><div id="integrity"></div></section>
+      </div>
+      <div class="col set-pane" id="setOrg" role="tabpanel" hidden>
+      <section class="card"><h2 id="orgTitle">펀드 조직도</h2><p class="muted" id="orgSub">괄호 안은 지금 쓰는 모델입니다.</p><div id="orgBody"></div></section>
+      </div>
+      <div class="col set-pane" id="setPc" role="tabpanel" hidden>
+      <section class="card"><h2>PC 하드웨어 &amp; 프로세스 모니터</h2><div id="pcModal"></div></section>
+      <section class="card"><h2>투자 엔진 성능 스코어카드</h2><div id="perfModal"></div></section>
+      </div>
+    </div>
   </div>
-</div>
-</main>
-</div>
-
-<div class="toast-host"><span class="cmd-msg" id="cmdMsg" role="status" aria-live="polite"></span></div>
+</dialog>
 
 <dialog id="agentDlg" aria-labelledby="dlgName">
   <form method="dialog" class="dlg">
@@ -319,11 +444,6 @@
   </form>
 </dialog>
 
-<dialog id="orgDlg" aria-labelledby="orgTitle">
-  <div class="org-head"><h2 id="orgTitle">펀드 조직도</h2><button type="button" class="ghost" id="orgClose">닫기</button></div>
-  <p class="muted" id="orgSub">괄호 안은 지금 쓰는 모델입니다.</p>
-  <div id="orgBody"></div>
-</dialog>
 <script src="/vendor/lightweight-charts.js"></script>
 <script src="/avatars.js"></script>
 <script src="/trading.js"></script>

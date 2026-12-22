@@ -95,7 +95,7 @@ def test_run_symbol_publishes_three_families_and_sanitizes_news(charts, tmp_path
 
 def test_run_symbol_uses_debate_log_claude_belief(charts, tmp_path):
     dp = tmp_path / "debate.json"
-    dp.write_text(json.dumps({"trade_mode": {"steps": {"07": {"anip": json.loads(_belief_json(0.6))}}}}))
+    dp.write_text(json.dumps({"trade_mode": {"date": __import__("datetime").date.today().isoformat(), "steps": {"07": {"anip": json.loads(_belief_json(0.6))}}}}))
     rt = FakeRouter(gemini=_belief_json(0.55, "gemini"))
     res = cr.run_symbol("NVDA", charts, router=rt, news="x", debate_path=dp, bus_path=tmp_path / "l.json", calibration={})
     assert "claude" in res["fused"]["families_present"] and not [c for c in rt.calls if c[0] == "arbitrate"]
@@ -169,7 +169,7 @@ def test_gemini_model_env_override_and_system_instruction(monkeypatch):
         return _Resp()
     monkeypatch.delenv("GEMINI_MODEL_PRO", raising=False)
     gemini_client.generate("hi", tier="pro", http=http, system_instruction="규칙")
-    assert "gemini-2.5-pro" in seen["url"] and seen["body"]["systemInstruction"] == {"parts": [{"text": "규칙"}]}
+    assert gemini_client.DEFAULT_MODELS["pro"] in seen["url"] and seen["body"]["systemInstruction"] == {"parts": [{"text": "규칙"}]}
     monkeypatch.setenv("GEMINI_MODEL_FLASH", "gemini-custom-flash")
     gemini_client.generate("hi", tier="flash", http=http)
     assert "gemini-custom-flash" in seen["url"] and "systemInstruction" not in seen["body"]
@@ -329,7 +329,7 @@ def test_phase_pre_and_fuse_no_duplicate_calls(charts, tmp_path):
     assert [t for t, _ in rt.calls if t in ("arbitrate",) or t.startswith("red_team")] == []
     assert (tmp_path / "b.json").exists() and not (tmp_path / "l.json").exists()
     n_pre = len(rt.calls)
-    dp.write_text(json.dumps({"trade_mode": {"steps": {"07": {"anip": json.loads(_belief_json(0.6))}}}}))
+    dp.write_text(json.dumps({"trade_mode": {"date": __import__("datetime").date.today().isoformat(), "steps": {"07": {"anip": json.loads(_belief_json(0.6))}}}}))
     out = cr.run_round_symbols(["NVDA"], charts, router=rt, news="x", brief_path=tmp_path / "b.json", bus_path=tmp_path / "l.json",
                                debate_path=dp, phase="fuse", pre_path=pre)
     later = [t for t, _ in rt.calls[n_pre:]]

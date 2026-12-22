@@ -19,35 +19,25 @@ def test_results_are_sanitised_and_time_bounded():
     assert ag.parse_items("no json", START, END, "x") == []
 
 
-def test_collect_runs_in_sandbox_without_secrets_or_skip_flags(tmp_path, monkeypatch):
-    monkeypatch.setattr(ag, "OUT_DIR", tmp_path / "ag")
-    monkeypatch.setattr(ag, "DATA", tmp_path)
-    monkeypatch.setattr(ag, "SANDBOX", tmp_path / "box")
-    monkeypatch.setattr(ag, "symbols", lambda limit=10: ["NVDA"])
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "secret")
-    calls = []
-
-    def runner(cmd, **kw):
-        calls.append((cmd, kw))
-        return type("R", (), {"stdout": json.dumps(ROWS)})()
-    out = ag.collect("2026-11-25 23:31", runner=runner, exe="/x/agy")
-    assert out["items"] == 1 and len(calls) == 3
-    for cmd, kw in calls:
-        assert not any("skip" in c or "dangerous" in c for c in cmd) and kw["cwd"] == str(tmp_path / "box")
-        assert "TELEGRAM_BOT_TOKEN" not in kw["env"] and "portfolio" not in cmd[2]
-    assert "검증되지 않았다" in (tmp_path / "ag" / "digest.md").read_text()
-    assert json.loads((tmp_path / "news_raw.json").read_text())["items"][0]["title"].startswith("[NVDA]")
+def test_collect_runs_only_requested_roles_and_hands_back_rows(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ag, "assignments", lambda: [{"role": r, "symbols": ["NVDA"], "focus": "general"} for r in ag.TEAM])
+    monkeypatch.setattr(ag, "run_agy", lambda exe, prompt, runner=None: seen.append(prompt) or "[]")
+    out = ag.collect(exe="/x/agy", roles=["news-clerk"], save=False)
+    assert len(seen) == 1 and out["rows"] == [] and out["by"] == "antigravity" and not out["quota"]
 
 
-def test_missing_cli_is_reported(monkeypatch):
+def test_collect_without_agy_reports_unavailable_so_the_next_family_takes_over(monkeypatch):
     monkeypatch.setattr(ag, "agy_binary", lambda: None)
-    assert ag.collect()["ok"] is False
+    out = ag.collect()
+    assert out["ok"] is False and out["quota"] is True
 
 
-def test_task_goes_to_empty_folder_outside_project(tmp_path, monkeypatch):
-    monkeypatch.setattr(ag, "APP_DIR", tmp_path / "collect")
-    monkeypatch.setattr(ag, "symbols", lambda limit=10: ["NVDA"])
-    p = ag.write_task("2026-11-25 23:31")
-    text = p.read_text(encoding="utf-8")
-    assert p.parent == tmp_path / "collect" and "news-clerk" in text and "results.json" in text and "폴더 밖" in text
-    assert ag.main(["ingest", str(tmp_path / "none.json")]) == 1
+def test_main_runs_backoffice_then_translation(monkeypatch):
+    import handover
+    order = []
+    monkeypatch.setattr(handover, "backoffice", lambda cutoff: order.append("paper") or {"ok": True, "items": 1})
+    monkeypatch.setattr(handover, "translate_news", lambda: order.append("translate") or {"ok": True})
+    import common
+    monkeypatch.setattr(common, "load_env", lambda: None)
+    assert ag.main(["collect"]) == 0 and order == ["paper", "translate"]

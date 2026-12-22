@@ -151,6 +151,8 @@ def test_sanitize_strips_injection():
 
 
 def test_gemini_client_mocked(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL_PRO", raising=False)          # 사용자의 모델 설정이 새어 들어와도 무관하게
+    monkeypatch.delenv("GEMINI_MODEL_FLASH", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr(common, "load_env", lambda: None)
     with pytest.raises(gemini_client.GeminiError) as e:
@@ -170,7 +172,7 @@ def test_gemini_client_mocked(monkeypatch):
         seen.update(url=url, headers=headers)
         return R(200, {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
     assert gemini_client.generate("hi", "pro", http=ok) == "{}"
-    assert "test-key" not in seen["url"] and seen["headers"]["x-goog-api-key"] == "test-key" and "pro" in seen["url"]
+    assert "test-key" not in seen["url"] and seen["headers"]["x-goog-api-key"] == "test-key" and f'/{gemini_client.model_for("pro")}:' in seen["url"]
     with pytest.raises(gemini_client.GeminiError) as e:
         gemini_client.generate("hi", http=lambda *a, **k: R(429))
     assert e.value.kind == "quota"

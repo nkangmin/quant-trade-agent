@@ -2,7 +2,7 @@
 /* 차트 계산·설정 모음(화면을 만지지 않는다). js/chart.js 가 window.QTAChartCore 로 가져다 쓴다.
    모듈이 아닌 이유: osascript 로 계산을 바로 검사할 수 있게 하기 위해서다. */
 (function (root) {
-  const MA = [[5, "#ff9f0a"], [20, "#ffd60a"], [60, "#64d2ff"], [120, "#bf5af2"]];
+  const MA = [[5, "#ff9f0a"], [20, "#ffd60a"], [60, "#8e8e93"], [120, "#d670a8"]];
   const EMA = [[9, "#30d158"], [21, "#ff375f"]];
   const INTRADAY = ["m1", "m5", "m15", "m30", "h1"];
 

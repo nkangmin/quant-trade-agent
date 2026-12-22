@@ -21,31 +21,24 @@ struct ControlView: View {
     @State private var doctor: Doctor?
     @State private var showSettings = false
 
-    private var modes: [ModeOption] { client.snapshot?.status?.modes ?? [] }
     private var liveLedger: Bool { client.snapshot?.paper == false || client.snapshot?.executions?.mode?.uppercased() == "LIVE" }
 
     var body: some View {
         List {
             ErrorSection()
             if let result { Section("결과") { Text(result).font(.callout).textSelection(.enabled) } }
-            if liveLedger { Text("실전 모드이거나 실전 체결 기록이 있습니다. 시작·분석 명령을 잠갔습니다.").foregroundStyle(.red) }
+            if liveLedger { Text("실전 장부이거나 실전 체결 기록이 있습니다. 시작·분석 명령을 잠갔습니다.").foregroundStyle(.red) }
 
             Section("모의투자 사이클") {
-                ForEach(modes) { m in
-                    button(Command(title: "\(m.ko ?? m.key) 시작", action: "start", extra: ["mode": m.key],
-                                   warning: "모의투자 사이클을 시작합니다. Claude 사용량이 듭니다."), locked: liveLedger)
-                }
+                button(Command(title: "투자 시작", action: "start",
+                               warning: "모의투자 사이클을 시작합니다. Claude 사용량이 듭니다."), locked: liveLedger)
                 button(Command(title: "사이클 중지", action: "stop", warning: "진행 중인 사이클을 중지합니다.", destructive: true))
                 button(Command(title: "신규 주문 정지", action: "pause",
                                warning: "신규 주문을 모두 거부합니다. 해제는 웹 대시보드에서 합니다.", destructive: true))
                 Button("모의 전량 청산", role: .destructive) { phrase = ""; panic = true }.disabled(busy || liveLedger)
             }
-            Section("모드") {
+            Section("운용 규칙") {
                 Row(title: "현재", value: client.snapshot?.status?.modeKo ?? "-")
-                ForEach(modes) { m in
-                    button(Command(title: "\(m.ko ?? m.key)로 변경", action: "mode", extra: ["mode": m.key],
-                                   warning: "매매 모드를 바꿉니다."), locked: liveLedger)
-                }
             }
             if let pods {
                 Section("포드 · 현재 \(pods.current ?? "-")") {

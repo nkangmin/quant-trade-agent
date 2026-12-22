@@ -73,7 +73,7 @@ def test_positions_review_flags():
         "BBB": {"qty": 1, "avg_price": 50, "stop_loss": None},
         "SGOV": {"qty": 5, "avg_price": 100}}, "last_prices": {}}
     lines = pr.review(st, {"AAA": 111, "BBB": 50}, today=date(2026, 11, 26))
-    assert len(lines) == 2 and "목표 도달" in lines[0] and "보유" in lines[0] and "손절가 없음" in lines[1]
+    assert len(lines) == 2 and "목표 도달" in lines[0] and "6일째" in lines[0] and "초과" not in lines[0] and "손절가 없음" in lines[1]
 
 
 def test_dashboard_no_login_needs_loopback_host():

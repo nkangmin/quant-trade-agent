@@ -6,15 +6,22 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
 
-DEFAULT_MODELS = {"pro": "gemini-2.5-pro", "flash": "gemini-2.5-flash"}
+# 2026-12-18 ListModels·실호출 확인. 이 키는 Pro 계열 쿼터가 없어(429) pro 등급도 Flash 계열을 쓴다.
+DEFAULT_MODELS = {"pro": "gemini-3-flash-preview", "flash": "gemini-3.5-flash-lite"}
 MODELS = dict(DEFAULT_MODELS)      # 하위 호환 이름. 실제 모델은 model_for() 가 환경변수로 덮어쓴다.
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-TIMEOUT = 45
+TIMEOUT = 120
+PRO_TIMEOUT = 300
+CONNECT_TIMEOUT = 15
+RETRY_503_WAIT = 5             # 과부하(503)는 잠깐 쉬고 1회 재시도
+THINKING_BUDGET = {"flash": 1024, "pro": 4096}   # 무한 추론으로 인한 타임아웃 방지
+MIN_OUTPUT = 8192        # 사고형 모델은 사고(thinking) 토큰도 출력 한도에서 빠져, 작게 잡으면 본문 없이 끝날 수 있다
 
 
 class GeminiError(RuntimeError):
@@ -38,27 +45,58 @@ def available() -> bool:
     return api_key() is not None
 
 
+def thinking_config(tier: str) -> dict:
+    """GEMINI_THINKING_BUDGET(정수) > GEMINI_THINKING_LEVEL > 등급 기본값."""
+    budget = (os.environ.get("GEMINI_THINKING_BUDGET") or "").strip()
+    try:
+        return {"thinkingBudget": int(budget)}
+    except ValueError:
+        pass
+    level = (os.environ.get("GEMINI_THINKING_LEVEL") or "").strip()
+    if level:
+        return {"thinkingLevel": level}
+    return {"thinkingBudget": THINKING_BUDGET["pro" if tier == "pro" else "flash"]}
+
+
 def generate(prompt: str, tier: str = "flash", json_mode: bool = True, http=None, max_tokens: int = 1024, temperature: float = 0.0,
-             system_instruction: str | None = None) -> str:
+             system_instruction: str | None = None, retry: bool = True) -> str:
     """텍스트를 돌려준다. 실패하면 GeminiError(kind). 키는 URL 이 아닌 헤더로 보낸다."""
     key = api_key()
     if not key:
         raise GeminiError("GEMINI_API_KEY 없음", "no_key")
     model = model_for(tier)
     body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max(max_tokens, MIN_OUTPUT)}}
     if system_instruction:
         body["systemInstruction"] = {"parts": [{"text": str(system_instruction)}]}
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
+    body["generationConfig"]["thinkingConfig"] = thinking_config(tier)
     if http is None:
         import requests
         http = requests.post
-    try:
-        r = http(ENDPOINT.format(model=model), json=body, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, timeout=TIMEOUT)
-    except Exception as e:
-        kind = "timeout" if "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower() else "error"
-        raise GeminiError(f"요청 실패: {type(e).__name__}", kind)
+    read_timeout = max(TIMEOUT, PRO_TIMEOUT) if tier == "pro" else TIMEOUT
+
+    def post():
+        for attempt in ((1, 2) if retry else (2,)):   # ReadTimeout·503 만 1회 재시도. retry=False 는 호출 1번
+            try:
+                res = http(ENDPOINT.format(model=model), json=body, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                            timeout=(CONNECT_TIMEOUT, read_timeout))
+                if getattr(res, "status_code", 200) == 503 and attempt == 1:
+                    time.sleep(RETRY_503_WAIT)
+                    continue
+                return res
+            except Exception as e:
+                name = type(e).__name__.lower()
+                if "readtimeout" in name and attempt == 1:
+                    continue
+                kind = "timeout" if "timeout" in name or "timed out" in str(e).lower() else "error"
+                raise GeminiError(f"요청 실패: {type(e).__name__}", kind)
+
+    r = post()
+    if getattr(r, "status_code", 200) == 400 and retry:   # thinkingConfig 를 모르는 모델
+        del body["generationConfig"]["thinkingConfig"]
+        r = post()
     code = getattr(r, "status_code", 200)
     if code == 429:
         raise GeminiError("쿼터 초과", "quota")
@@ -79,11 +117,12 @@ def smoke(http=None) -> int:
         return 0
     rc = 0
     for tier in ("flash", "pro"):
+        started = time.monotonic()
         try:
             out = generate('{"ping": "ok"} 라고만 JSON 으로 답하라.', tier=tier, http=http, max_tokens=32)
-            print(f"{tier} ({model_for(tier)}): 성공 ({len(out)}자)")
+            print(f"{tier} ({model_for(tier)}): 성공 ({len(out)}자, {time.monotonic() - started:.1f}초)")
         except GeminiError as e:
-            print(f"{tier} ({model_for(tier)}): 실패 [{e.kind}] {e}")
+            print(f"{tier} ({model_for(tier)}): 실패 [{e.kind}] {e} ({time.monotonic() - started:.1f}초)")
             rc = 1
     return rc
 

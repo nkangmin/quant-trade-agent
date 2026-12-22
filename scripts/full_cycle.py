@@ -127,7 +127,7 @@ def dev_payload() -> dict:
 def meeting(cands: list[dict], qqq: list[str], news: dict, room: Room, ask=call) -> dict:
     """09:45 한 사이클. 결과: 고른 종목과 11 의 설명."""
     names = [c["symbol"] for c in cands]
-    base = {"candidates": cands, "qqq_first_15m": qqq, "news_before_open": news, "mode": "단타(1번) + 스윙(2번) 안정 조건, 당일 청산"}
+    base = {"candidates": cands, "qqq_first_15m": qqq, "news_before_open": news, "mode": "당일 재현 안정 조건, 당일 청산"}
     notes: dict[str, str] = {}
 
     def group(ids: list[str], title: str, extra: dict) -> None:
@@ -225,7 +225,7 @@ def main(argv=None) -> int:
     ap.add_argument("--countdown", type=int, default=0)
     a = ap.parse_args(argv)
     import market_feed
-    symbols = sorted({s for m in ("beast", "scalp") for s in modes.universe_for(m)
+    symbols = sorted({s for s in modes.universe_for()
                       if modes.is_risk_asset(s) and s not in modes.INDEX_ETFS and s not in modes.LEVERAGED and s != "QQQ"})
     intra = market_feed.download(symbols + ["QQQ"], "5m", "60d")
     daily = market_feed.download(symbols + ["QQQ"], "1d", "2y")

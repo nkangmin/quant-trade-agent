@@ -1,6 +1,6 @@
 """/start 가 가장 먼저 실행하는 하루 준비 스크립트. 사용자에게 보여줄 요약만 출력한다(키 값은 절대 출력하지 않는다).
 
-  python scripts/preflight.py [--mode beast|scalp|long]
+  python scripts/preflight.py 
 
 하는 일: 모드 확정·브리프 작성 → 서비스 기동 → 시장 데이터·종목 선별·차트 캔들·차트분석·뉴스 수집 → 대화 로그 초기화.
 각 단계는 독립적이라 하나가 실패해도 나머지를 계속하고, 실패는 요약에 정직하게 적는다.
@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engine  # noqa: E402
 import log_step  # noqa: E402
 import modes  # noqa: E402
 from common import DATA, ROOT, is_paper, load_env, load_state  # noqa: E402
@@ -32,20 +33,14 @@ def run_step(name: str, args: list[str], timeout: int = 240) -> tuple[bool, str]
 
 def main(argv=None, runner=run_step) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode")
-    a = ap.parse_args(argv)
+    ap.add_argument("--mode", help=argparse.SUPPRESS)      # 옛 호출 호환, 무시한다
+    ap.parse_args(argv)
     load_env()
     lines, blocked = [], None
-    if a.mode:
-        try:
-            modes.set_mode(a.mode)
-        except ValueError as e:
-            print(e)
-            return 2
     mode = modes.get_mode()
     modes.write_brief(mode)
     c = modes.MODES[mode]
-    lines.append(f"모드: {c['ko']} ({mode}) · 자금 배분 {int(modes.alloc(mode) * 100)}%")
+    lines.append(f"pod: {modes.PODS[modes.get_pod()]['ko']} · 동시 보유 {c['max_positions']}개 · 종목당 {c['max_single_weight']:.0%}")
     paper = is_paper()
     lines.append("장부: " + ("모의투자(가상체결)" if paper else "실전(실제 주문)"))
     if not paper:
@@ -65,9 +60,9 @@ def main(argv=None, runner=run_step) -> int:
     for name, args in [("서비스", ["services.py", "start"]), ("시장 데이터", ["fetch_market_data.py"]),
                        ("공개 자료(VIX·공매도·거래정지)", ["free_data.py"]),
                        ("뉴스·커뮤니티", ["news_feed.py"]),
-                       ("종목 선별", ["screener.py"] if mode != "long" else None),
+                       ("종목 선별", ["screener.py"]),
                        ("캔들·차트분석", ["market_feed.py", "--once", "--no-book"]),
-                       ("모드 엔진", [{"beast": "intraday.py", "scalp": "engine_swing.py", "long": "engine_long.py"}[mode], "scan"])]:
+                       ("pod 엔진", ["pod_engines.py", "scan"] if modes.get_pod() in engine.POD_STYLE else [*engine.scan_args()])]:
         if args is None:
             continue
         ok, tail = runner(name, args)

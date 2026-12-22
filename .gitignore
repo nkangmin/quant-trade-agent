@@ -19,3 +19,7 @@ __pycache__/
 .claude/settings.local.json
 .codex/
 references/
+
+# 빌드 산출물·오피스 임시 파일
+apple_app/**/.build/
+~$*

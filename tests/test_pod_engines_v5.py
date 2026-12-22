@@ -83,7 +83,7 @@ def test_plan_uses_pod_only_for_statarb_shield_omni():
     out = engine.plan("long", 1)
     assert out["candidates"] == ["KO"] and ["05"] in out["steps"]
     assert "pod_engine.md" in (common.DATA / "engine_plan.md").read_text(encoding="utf-8")
-    assert engine.plan("beast", 1)["candidates"] == []          # 다른 모드는 그대로
+    assert engine.plan("beast", 1)["candidates"] == ["KO"]      # 옛 모드 이름은 결과에 영향 없음
     save_json(common.DATA / "pod.json", {"pod": "macro"})
     out = engine.plan("long", 1)
     assert out["steps"][0] == ["01", "02", "03", "04"]
@@ -112,7 +112,7 @@ def test_statarb_pod_alone_may_buy_pairs_and_needs_earnings_date(monkeypatch):
     later = {"KO": (pd.Timestamp.now() + pd.Timedelta(days=40)).date().isoformat()}
     text = _verdict(monkeypatch, "statarb", later)
     assert "유니버스" not in text and "실적" not in text
-    assert "유니버스 밖" in _verdict(monkeypatch, "macro", later)
+    assert "유니버스" not in _verdict(monkeypatch, "macro", later)          # KO 는 단일 유니버스에 있다
     assert "실적일 확인 불가" in _verdict(monkeypatch, "statarb", {})
     soon = {"KO": pd.Timestamp.now().date().isoformat()}
     assert "블랙아웃" in _verdict(monkeypatch, "statarb", soon)

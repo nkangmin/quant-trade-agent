@@ -41,7 +41,7 @@ def test_weak_stocks_and_crowding_are_blocked(tmp_path):
         chart(tmp_path, n, up)
     held = {"positions": {"H1": {}, "H2": {}}}
     assert any("약한" in v for v in loss_guard.violations(buy("WEAK"), {}, "long", [], tmp_path))
-    assert loss_guard.violations(buy("WEAK"), {}, "beast", [], tmp_path) == []          # 검증에서 효과 없던 야수에는 적용 안 함
+    assert any("약한" in v for v in loss_guard.violations(buy("WEAK"), {}, "beast", [], tmp_path))   # 옛 태그도 단일 규칙
     assert any("쏠림" in v for v in loss_guard.violations(buy("NEW"), held, "long", [], tmp_path))
     assert loss_guard.violations(buy("NODATA"), held, "long", [], tmp_path) == []
 

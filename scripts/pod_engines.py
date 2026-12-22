@@ -28,7 +28,7 @@ from quant_core.stat_econometrics import engle_granger  # noqa: E402
 PAIRS = modes.STATARB_PAIRS
 LOOKBACK, Z_WINDOW, Z_ENTRY = 252, 60, 2.0
 MAX_AGE_DAYS = 5
-_LEGACY = {"micro": "beast", "event": "scalp", "macro": "long"}
+_ENGINE = engine.POD_KIND
 _OMNI = ("micro", "event", "macro", "statarb", "shield")
 
 
@@ -80,8 +80,8 @@ def shield(now: float) -> list[dict]:
 
 def candidates(pod: str, now: float | None = None) -> list[dict]:
     now = now or time.time()
-    if pod in _LEGACY:
-        return [_item(s, f"{pod} 엔진 신호") for s in engine.candidates(_LEGACY[pod], now)]
+    if pod in _ENGINE:
+        return [_item(s, f"{pod} 엔진 신호") for s in engine.candidates(_ENGINE[pod], now)]
     if pod == "statarb":
         return [c for y, x in PAIRS for c in pair_signal(y, x, now)]
     if pod == "shield":

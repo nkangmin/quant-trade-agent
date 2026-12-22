@@ -27,27 +27,70 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPER_TRADING", "True")
 
 
-def test_telegram_asks_mode_then_launches(monkeypatch):
+def _isolate_pod(monkeypatch, tmp_path):
+    import modes
+    for name, file in (("MODE_FILE", "mode.json"), ("BRIEF_FILE", "brief.md"), ("PLAYBOOK_FILE", "playbook.md")):
+        monkeypatch.setattr(modes, name, tmp_path / file)
+    return modes
+
+
+def test_telegram_start_and_compat_aliases_launch_without_questions(monkeypatch, tmp_path):
+    modes = _isolate_pod(monkeypatch, tmp_path)
     launched = []
-    monkeypatch.setattr(session, "launch", lambda m: launched.append(m) or f"모드 : {m}")
-    assert tg.handle("/start", now=1000) == "모드 : beast" and launched == ["beast"]     # 번호 없으면 1번
-    assert "/1" in tg.handle("/start 9", now=1000) and len(launched) == 1
-    assert "/start" in tg.handle("/2", now=99999) and len(launched) == 1      # 질문 없이 보낸 숫자는 시작하지 않는다
+    monkeypatch.setattr(session, "launch", lambda: launched.append(modes.get_pod()) or "개시")
+    for text in ("/start", "/1", "/2", "/3", "/start statarb", "/start 이벤트 스윙"):
+        assert tg.handle(text) == "개시"
+    assert launched == ["event", "micro", "event", "macro", "statarb", "event"]
+    assert "[거부]" in tg.handle("/start 9") and len(launched) == 6
     assert tg.handle("/panic_sell") is None and tg.handle("/status") is None   # 기존 명령은 그대로
+
+
+def test_pod_command_switches_and_keeps_shield_rule(monkeypatch, tmp_path):
+    modes = _isolate_pod(monkeypatch, tmp_path)
+    monkeypatch.setattr(session, "launch", lambda: pytest.fail("방어 pod 는 /start 로 풀리지 않는다"))
+    assert "이벤트 스윙 pod" in tg.handle("/pod") and "주인님" in tg.handle("/pod")
+    for number, pod in enumerate(("omni", "micro", "event", "macro", "statarb", "shield")):
+        assert "[승인]" in tg.handle(f"/pod {number}") and modes.get_pod() == pod
+    assert "[차단]" in tg.handle("/start micro") and "[차단]" in tg.handle("/1") and modes.get_pod() == "shield"
+    assert "[승인]" in tg.handle("/pod micro") and modes.get_pod() == "micro"      # 전환 명령으로는 해제된다
+    monkeypatch.setattr(session, "is_active", lambda now=None: True)
+    assert "[거부]" in tg.handle("/pod omni") and modes.get_pod() == "micro"
+
+
+def test_messages_are_lp_style_without_old_modes(monkeypatch, tmp_path):
+    _isolate_pod(monkeypatch, tmp_path)
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    fill = {"qty": 2, "avg_price": 100.0, "stop_loss": 95.0, "target": 110.0, "reason": "눌림목"}
+    state = {"cash_usd": 800.0, "positions": {}, "last_prices": {}, "trades_today": []}
+    texts = [tg.help_text(), session.status_text(), session.open_notice(1000.0), session.lock_notice(0.051),
+             session.breaker_notice(), session.round_fills_notice(1, {"NVDA": fill}, state),
+             session.closing_notice("정규장 마감", state, {"start_equity": 800.0}),
+             session.exit_notice(ticker="NVDA", why="손절", qty=2, price=94.9, pnl=-10.2, cash=990.0, stop=95.0)]
+    for text in texts:
+        assert "QUANT TRADE AGENT" in text and "주인님" in text
+        assert not any(w in text for w in ("야수", "3번 모드", "어떤 모드", "codev", "공동개발", "봇", "스크립트", "켜짐", "꺼짐", "🟢", "🔴"))
+    for title in ("■ 운용 개시 및 종료", "■ 포트폴리오 및 현황 조회", "■ 포드 편성", "■ 리스크 통제 및 비상 조치"):
+        assert title in texts[0]
+    assert "-2.8% ($28.00)" in texts[2] and "손절가 $95.00 / 체결가 $94.90" in texts[-1] and "-$10.20" in texts[-1]
+
+
+def test_site_lists_local_and_tailscale(monkeypatch, tmp_path):
+    import types
+    import services
+    monkeypatch.setattr(services, "DATA", tmp_path)
+    (tmp_path / "dashboard_hosts.txt").write_text("qta.tail1234.ts.net\n")
+    text = tg.start_site(runner=lambda *a, **k: types.SimpleNamespace(returncode=0))
+    assert "http://127.0.0.1:8501" in text and "https://qta.tail1234.ts.net/" in text and "주인님" in text
 
 
 def test_exit_rules():
     day = NOW.date()
-    beast = {"mode": "beast", "avg_price": 100, "stop_loss": 97, "target": 110, "opened": day.isoformat()}
-    assert session.exit_reason(beast, 96, 100, 100, day) == "손절"
-    assert session.exit_reason(beast, 111, 111, 100, day).startswith("익절")
-    assert session.exit_reason(beast, 101.5, 103, 100, day).startswith("이익 보전")
-    assert session.exit_reason(beast, 100, 100, 4, day) == "단타 마감 청산"
-    assert session.exit_reason(beast, 100, 100, 100, day) is None
-    swing = {**beast, "mode": "scalp", "opened": "2026-11-10"}
-    assert "7일" in session.exit_reason(swing, 100, 100, 4, day)
-    long_ = {**beast, "mode": "long", "opened": "2026-01-01"}
-    assert session.exit_reason(long_, 100, 100, 1, day) is None
+    for mode in ("beast", "scalp", "long", None):                 # 옛 태그와 무관하게 같은 규칙
+        pos = {"mode": mode, "avg_price": 100, "stop_loss": 97, "target": 110, "opened": day.isoformat()}
+        assert session.exit_reason(pos, 96, 100, 100, day) == "손절"
+        assert session.exit_reason(pos, 111, 111, 100, day).startswith("익절")
+        assert session.exit_reason(pos, 101.5, 103, 4, day) is None            # 당일 강제 청산·고점 추적 없음
+        assert "7일" in session.exit_reason({**pos, "opened": "2026-01-01"}, 100, 100, 100, day)
 
 
 def test_target_lock_and_loss_limit():
@@ -63,15 +106,13 @@ def test_target_lock_and_loss_limit():
 
 
 def test_round_budget():
-    s = {"mode": "beast", "rounds": 0, "last_round_ts": 0}
+    s = {"mode": "beast", "rounds": 0, "last_round_ts": 0}        # 옛 session.json 도 오류 없이 읽는다
     assert session.due_round(10_000, s, False)
     s = {"mode": "beast", "rounds": 1, "last_round_ts": 10_000}
-    assert not session.due_round(10_000 + 9 * 60, s, False) and session.due_round(10_000 + 9 * 60, s, True)
-    assert session.due_round(10_000 + 11 * 60, s, False)                         # 단타는 10분마다 엔진 확인
-    assert not session.due_round(10_000 + 11 * 60, {**s, "locked": True}, False)
-    skipped = {**s, "rounds": 0}                                                 # 후보 없어 건너뛴 직후에는 간격을 둔다
-    assert not session.due_round(10_000 + 60, skipped, False) and session.due_round(10_000 + 6 * 60, skipped, False)
-    assert not session.due_round(10 ** 9, {**s, "rounds": 14}, True)
+    assert not session.due_round(10_000 + 29 * 60, s, True) and session.due_round(10_000 + 31 * 60, s, True)
+    assert not session.due_round(10_000 + 89 * 60, s, False) and session.due_round(10_000 + 91 * 60, s, False)
+    assert not session.due_round(10_000 + 91 * 60, {**s, "locked": True}, False)
+    assert not session.due_round(10 ** 9, {**s, "rounds": 4}, True)
 
 
 def test_exits_sell_and_journal(monkeypatch):
@@ -107,8 +148,14 @@ def test_letter_and_holdings_sheet():
                                  "opened": "2026-11-25", "reason": "눌림목 반등"},
                           "MSFT": {"qty": 0.2, "avg_price": 480, "mode": "long", "reason": "장기 성장"}}
     text = letter.build(state, {"regime": "SIDEWAYS", "vix": 18}, {"mode": "scalp", "start_equity": 1000}, [], "원칙 준수")
-    assert "[스윙]" in text and "[장기투자]" in text and "예상 매도" in text and "눌림목 반등" in text and "12-02" in text
+    assert "[스윙]" in text and text.count("[스윙]") == 2 and "예상 매도" in text and "눌림목 반등" in text and "12-02" in text
     assert "BlackRock" not in text and len(text) < 4000
+    assert "QUANT TRADE AGENT · 일일 운용 보고서" in text and "손실 예산 -2.8%" in text and "이익 목표 +5.0%" in text
+    assert "손절 $95.00 · 목표 $105.00" in text and "손절 자료 없음 · 목표 자료 없음" in text and "무효화 조건: 자료 없음" in text
+    assert "실현손익          체결 없음" in text and "집행 품질(TCA)    체결 없음" in text and "운용 pod 자료 없음" in text
+    fill = [{"side": "BUY", "ticker": "KO", "qty": 1, "price": 98.0}]
+    traded = letter.build(state, {}, {"start_equity": 1000}, fill, pod="micro", tca_rows=[{"total_tca_bps": 4.0}])
+    assert "평균 +4.0bps (1건)" in traded and "운용 pod 단타" in traded and "국면 자료 없음 · VIX 자료 없음" in traded
     z = zipfile.ZipFile(io.BytesIO(tj.build_xlsx("2026-11-25", state)))
     book = z.read("xl/workbook.xml").decode()
     sheet = z.read("xl/worksheets/sheet2.xml").decode()

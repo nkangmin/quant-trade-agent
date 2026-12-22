@@ -1,4 +1,5 @@
 """validation_lab 비용 기준·SPA 기준 수익, 알파 랩 v3(H0010~H0015) 구성요소 시험. 합성 자료만 쓴다(다운로드 없음)."""
+import json
 import sys
 from pathlib import Path
 
@@ -284,3 +285,69 @@ def test_evaluate_end_to_end_synthetic(tmp_path, monkeypatch):
     assert "CL" in H["H0014"]["info"]["excluded"]
     assert "futures_minus_etf_proxy_net_1x" in H["H0014"]
     assert any("생존편향" in s for s in res["limitations"]) and any("롤 조정" in s for s in res["limitations"])
+
+
+def test_equity_universe_canonical_symbols_and_fresher_source():
+    assert lab.canonical("brk.b") == "BRK-B" and {"SPY", "SMH"} <= lab.known_etfs()
+    idx = pd.date_range("2024-01-01", periods=5)
+    old = pd.DataFrame({"close": [1.0] * 3, "volume": [1.0] * 3}, index=idx[:3])
+    new = pd.DataFrame({"close": [2.0] * 5, "volume": [1.0] * 5}, index=idx)
+    got = lab.load_equity("AAA", lambda name, kind: old if kind == "nyse_daily" else new)
+    assert len(got) == 5 and lab.load_equity("AAA", lambda name, kind: None) is None
+    daily = lab.default_lister("daily")
+    assert len(daily) < 600 and ("BRK-B" in daily or not daily)
+
+
+def test_load_equity_drops_all_nan_close_source():
+    idx = pd.date_range("2024-01-01", periods=5)
+    dead = pd.DataFrame({"close": [np.nan] * 5, "volume": [1.0] * 5}, index=idx)
+    good = pd.DataFrame({"close": [2.0] * 3, "volume": [1.0] * 3}, index=idx[:3])
+    got = lab.load_equity("AAA", lambda name, kind: dead if kind == "nyse_daily" else good)
+    assert len(got) == 3
+    assert lab.load_equity("AAA", lambda name, kind: dead) is None
+
+
+def test_rerun_uses_dev_window_only_and_reruns_ensemble(tmp_path, monkeypatch):
+    import experiments
+    import alpha_factory as af
+    monkeypatch.setattr(experiments, "path", lambda: tmp_path / "exp.jsonl")
+    monkeypatch.setattr(lab, "MIN_EVAL_DAYS", 100)
+    monkeypatch.setattr(lab, "register_all", lambda record, log=print: {k: k for k in lab.HYPS})
+    monkeypatch.setattr(af, "get", lambda hid: None)
+    seen = []
+    real = lab.vl.gauntlet
+
+    def spy_gauntlet(returns, turnover, perf_matrix, **kw):
+        refs = [kw["gross_returns"], kw["risk_free_returns"], *(kw["benchmark_returns"] or {}).values()]
+        seen.append({len(returns), len(turnover), len(perf_matrix), *map(len, refs)})
+        return real(returns, turnover, perf_matrix, **kw)
+    monkeypatch.setattr(lab.vl, "gauntlet", spy_gauntlet)
+
+    def build(seed):
+        def fn(ctx, *_):
+            T = ctx["T"]
+            rng = np.random.default_rng(seed)
+            W = np.full((T, 2), 0.5)
+            R = rng.normal(0.0003, 0.01, (T, 2))
+            V = {n: lab.simulate(W * k, R, ctx["rf"]) for n, k in (("a", 1.0), ("b", 0.5))}
+            return {"variants": V, "primary": "a", "start": ctx["min_start"], "signal_fn": lambda X: X, "look_x": R[-100:]}
+        return fn
+    for i, k in enumerate(("H0010", "H0011", "H0012", "H0013", "H0014", "H0015")):
+        monkeypatch.setattr(lab, "build_h" + k[1:], build(i))
+    dates = pd.bdate_range("2019-01-02", periods=900)
+
+    def loader(name, kind):
+        return frame(np.full(900, 4.0) if name == "IRX" else gbm(900, seed=1), dates)
+    out = tmp_path / "res.json"
+    old = {"label": "old", "gauntlet": {"passed": True}}
+    out.write_text(json.dumps({"hypotheses": {k: old for k in lab.HYPS}}), encoding="utf-8")
+    res = lab.evaluate(out, True, tmp_path, loader=loader, lister=lambda kind: [], contract_specs={},
+                       log=lambda *_: None, rerun=("H0012",))
+    H = res["hypotheses"]
+    assert H["H0010"] == old                                   # 입력이 같은 가설은 유지
+    assert len(seen) == 2                                      # H0012 와 H0015 둘 다 재판정
+    for h, lens in zip((H["H0012"], H["H0015"]), seen):
+        assert h["rerun"] and h["stats_window"] == "dev"
+        assert lens == {h["n_dev_days"]} and h["n_eval_days"] == h["n_dev_days"]
+        assert h["holdout_descriptive"] is None and h["eval_end"] < str(dates[-1].date())
+        assert not list(tmp_path.glob("holdout_*.json"))

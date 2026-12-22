@@ -21,23 +21,20 @@ from safety import NY  # noqa: E402
 def test_pods_and_aliases():
     assert list(modes.PODS) == ["omni", "micro", "event", "macro", "statarb", "shield"]
     assert [p["id"] for p in modes.PODS.values()] == list(range(6))
-    assert set(modes.MODES) == {"beast", "scalp", "long"}
+    assert set(modes.MODES) == {"scalp"}
     for raw, want in ((0, "omni"), ("단타", "micro"), ("swing", "event"), ("장기 투자", "macro"), ("페어", "statarb"), ("위기", "shield")):
         assert modes.normalize_pod(raw) == want
     assert modes.normalize_pod("moon") is None and modes.normalize_pod(None) is None
-    assert [modes.normalize(x) for x in "123"] == ["beast", "scalp", "long"]
+    assert [modes.normalize(x) for x in "123"] == ["scalp"] * 3
 
 
-def test_set_pod_sets_legacy_mode_and_mode_change_releases_pod():
-    assert modes.get_pod() == "macro"
-    assert modes.set_pod("5") == "shield" and modes.get_mode() == "long" and modes.get_pod() == "shield"
-    modes.set_mode("3")
-    assert modes.get_pod() == "shield"                 # 같은 모드를 다시 골라도 방어는 유지
-    modes.set_mode("1")
-    assert modes.get_pod() == "shield" and modes.get_mode() == "beast"   # 모드 전환(/start)으로는 방어가 풀리지 않는다
+def test_set_pod_and_legacy_mode_calls_keep_pod():
+    assert modes.get_pod() == "event"
+    assert modes.set_pod("5") == "shield" and modes.get_mode() == "scalp" and modes.get_pod() == "shield"
+    for raw in ("1", "2", "3"):
+        modes.set_mode(raw)
+        assert modes.get_pod() == "shield"                 # 옛 화면의 모드 요청으로는 방어가 풀리지 않는다
     assert modes.set_pod("micro") == "micro" and modes.get_pod() == "micro"
-    modes.set_mode("3")
-    assert modes.get_pod() == "macro"
     with pytest.raises(ValueError):
         modes.set_pod("moon")
 
@@ -54,18 +51,15 @@ def test_shield_vetoes_only_non_safe_buys():
     assert rc.validate_orders(order("SGOV"), state, market, mode="long")["verdict"] == "APPROVED"
 
 
-def test_beast_zero_hold_days_is_same_day_not_unlimited():
-    assert modes.MODES["beast"]["max_hold_days"] == 0 and "보유 당일" in modes.brief("beast")
+def test_old_beast_position_follows_single_hold_limit():
     today = date(2026, 11, 25)
-    pos = {"mode": "beast", "avg_price": 100, "stop_loss": 95, "opened": today.isoformat()}
-    assert session.exit_reason(pos, 100, 100, 100, today) is None               # 당일 매수분을 바로 팔지 않는다
-    assert session.exit_reason(pos, 100, 100, 5, today) == "단타 마감 청산"
-    assert "이월" in session.exit_reason({**pos, "opened": "2026-11-24"}, 100, 100, 100, today)
-    state = {"positions": {"AAA": {**pos, "qty": 1, "opened": "2026-11-24"}}}
-    assert "당일 보유 원칙 초과" in positions_review.review(state, {"AAA": 100}, today=today)[0]
+    pos = {"mode": "beast", "avg_price": 100, "stop_loss": 95, "opened": "2026-11-24"}
+    assert session.exit_reason(pos, 100, 100, 5, today) is None                 # 이월·마감 청산 없음
+    state = {"positions": {"AAA": {**pos, "qty": 1}}}
+    assert positions_review.review(state, {"AAA": 100}, today=today)
 
 
-def test_winddown_still_flattens_beast_before_close(monkeypatch):
+def test_winddown_never_flattens_before_close(monkeypatch):
     state = {"cash_usd": 0, "last_prices": {}, "positions": {
         "LOSE": {"mode": "beast", "qty": 1, "avg_price": 100, "stop_loss": 90},
         "SWING": {"mode": "scalp", "qty": 1, "avg_price": 100, "stop_loss": 90}}}
@@ -76,7 +70,7 @@ def test_winddown_still_flattens_beast_before_close(monkeypatch):
     monkeypatch.setattr(execute_order, "record_trade", lambda *a, **k: None)
     now = datetime(2026, 11, 25, 15, 56, tzinfo=NY)
     out = session.run_exits({"LOSE": 98, "SWING": 98}, {}, now, winddown=True, close_flatten=True)
-    assert [x["ticker"] for x in out] == ["LOSE"] and set(state["positions"]) == {"SWING"}
+    assert out == [] and set(state["positions"]) == {"LOSE", "SWING"}
 
 
 def test_allocator_is_bounded_deterministic_and_conservative(tmp_path):

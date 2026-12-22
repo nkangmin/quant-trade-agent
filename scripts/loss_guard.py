@@ -2,7 +2,7 @@
 
 1. 오늘 손실을 보고 판 종목은 오늘 다시 사지 않는다 (만회 매매 방지).
 2. 오늘 손실 매도가 3번 이어지면 오늘은 새로 사지 않는다.
-3. 장기·스윙: 최근 60거래일 수익률이 QQQ 보다 약한 개별 종목은 사지 않는다.
+3. 최근 60거래일 수익률이 QQQ 보다 약한 개별 종목은 사지 않는다.
    (backtest_rules.py: 장기는 앞·뒤 기간 모두 개선, 스윙은 손실 폭 감소. 스윙은 그래도 평균이 마이너스였다.)
 4. 이미 보유한 종목 2개 이상과 거의 같이 움직이는(상관 0.8 이상) 종목은 더 사지 않는다 (쏠림 방지, 백테스트 대상 아님).
 자료가 없으면 3·4 는 판단하지 않는다.
@@ -28,7 +28,7 @@ from safety import NY  # noqa: E402
 MAX_LOSS_STREAK = 3
 LOOKBACK = 60
 CORR_LIMIT, CORR_PEERS = 0.8, 2
-RS_MODES = ("long", "scalp")
+RS_MODES = ("scalp",)          # 단일 규칙 (modes.MODE)
 
 
 def today_rows(rows: list[dict] | None = None) -> list[dict]:
@@ -152,7 +152,7 @@ def violations(orders: list[dict], state: dict, mode: str, rows: list[dict] | No
             continue
         series = closes(t, chart_dir)
         mine, market = ret(series), ret(bench)
-        if mode in RS_MODES and mine is not None and market is not None and mine < market:
+        if modes.normalize(mode) in RS_MODES and mine is not None and market is not None and mine < market:
             out.append(f"{t}: 최근 {LOOKBACK}일 {mine:+.1%} < QQQ {market:+.1%}, 시장보다 약한 종목은 사지 않습니다")
         peers = [h for h in held if h != t and (correlation(series, closes(h, chart_dir)) or 0) >= CORR_LIMIT]
         if len(peers) >= CORR_PEERS:
@@ -160,7 +160,7 @@ def violations(orders: list[dict], state: dict, mode: str, rows: list[dict] | No
     return out
 
 
-# ---------------------------------------------------------------- 단타(야수) 전용 문턱
+# ---------------------------------------------------------------- 분봉 엔진(micro pod) 전용 문턱
 # 분봉 검증에서 비용을 빼고 이익인 방식이 없었다. 그래서 신호로 사는 대신, 조건이 모두 맞을 때만 작게 허용한다.
 DAY_WINDOW = ("09:35", "15:00")       # 뉴욕 시각
 DAY_MAX_BUYS = 5                      # 하루 매수 횟수 (왕복 비용 0.3% 가 쌓이는 것을 막는다)
@@ -207,4 +207,4 @@ def status(mode: str, rows: list[dict] | None = None) -> dict:
     done = today_rows(rows)
     streak = loss_streak(done)
     return {"streak": streak, "blocked": streak >= MAX_LOSS_STREAK, "no_rebuy": sorted(lost_today(done)),
-            "relative_strength": mode in RS_MODES}
+            "relative_strength": modes.normalize(mode) in RS_MODES}

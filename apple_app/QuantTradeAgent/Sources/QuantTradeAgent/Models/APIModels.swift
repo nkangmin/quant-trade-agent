@@ -251,13 +251,6 @@ struct SystemStatus: Decodable, Sendable {
     @Lenient var stage: String?
     @Lenient var focus: String?
     @Lenient var replay: String?
-    @LossyList var modes: [ModeOption]
-}
-
-struct ModeOption: Decodable, Sendable, Identifiable {
-    var key: String
-    var id: String { key }
-    @Lenient var ko: String?
 }
 
 // MARK: - Pod

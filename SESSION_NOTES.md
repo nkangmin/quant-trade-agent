@@ -1,26 +1,34 @@
-STATUS: DONE_WITH_CONCERNS (2026-12-17. V5·V6·V7 작성·테스트·리뷰 결함 수정 후 커밋·푸시. 실사용 검증 전)
+STATUS: DONE_WITH_CONCERNS (2026-12-19). 토스식 홈, 에이전트 평가 254회, 01~04·10·12 Gemini 실행 경로(리뷰 5건 수정). 테스트 914 통과. 미커밋.
+NEXT: 주인님이 .claude/settings.json 허용 목록에 gemini_role.py 실행 항목 추가. 실제 /round 종단 미검증.
 
-OWNED_FILES: scripts/, dashboard/, apple_app/, docs/, tests/ (목록은 마지막 커밋 참고)
+STATUS: DONE_WITH_CONCERNS (2026-12-19 새벽). 편성판 버튼 눌림 수정, 차트 탭 토스식 배치, Gemini pro 분석 = agy gemini-4-neon-high(실패 시 API). 테스트 877 통과. 미커밋.
+NEXT: 주인님이 터미널에서 `.venv/bin/python scripts/agent_eval.py --gemini-top --approve-budget` 실행 → data/eval_results.json 점수로 역할 배정(18 은 고정). neon 이 최상위라는 것은 이름 기준 추정.
+
+--- 이전 노트 ---
+STATUS: DONE_WITH_CONCERNS (2026-12-18 밤, 맥). V10·V11·V12 + 애플풍 테마 + 실시간 차트·호가. 미커밋·미푸시, 직전 커밋 `5de5737`.
+
+OWNED_FILES: (마지막 요청분, 전체는 git status)
+- dashboard/index.html, dashboard/app.js, dashboard/avatars.js, dashboard/trading.js, dashboard/icon.svg, dashboard/apple-touch-icon.png
+- dashboard/css/{tokens,layout,components}.css, dashboard/js/chart.js, dashboard/js/views/research.js
+- scripts/{common,run_state,live_feed,dashboard}.py, scripts/web_api/routes.py
+- tests/{test_live_feed,test_web_api_v6,test_web_frontend_v6}.py
 
 FACTS/DIFF_SUMMARY:
-- 요청: "다 끝나면 커밋하고 푸시하고 핸드오프". 제약: PAPER_TRADING=True, 리스크 커널 VETO, CME 토스 전송 금지, 비밀 설정 파일 읽기 금지, 보고는 주인님 보고체.
-- V5: 미시구조·양방향 믿음·pod 엔진·알파 DSL·포트폴리오 제안·무효화 감시·TCA (`PLAN_V5.md`).
-- V6: FastAPI `scripts/web_api/`, 화면 `dashboard/`, 애플 앱 `apple_app/`, API `docs/API_V6.md`, 구조 `docs/SYSTEM_ARCHITECTURE_V6.md`.
-- V7: 공동개발 루프 `scripts/ai_co_dev.py` (`docs/AI_CO_DEV.md`).
-- 리뷰 수정: 웹 resume·리허설 실전 거절, 대시보드에 키 비상속, 모의/실전 표시 정정, co-dev 보호 파일·읽기 제한·8501 차단.
-- 주소는 `data/dashboard_hosts.txt` 에만 둔다(코드·문서에는 <테일넷>).
+- 요청: "사이트 오류 해결, 디자인 애플스럽게, 파란계열 안좋아해, 차트·호가는 전부 실시간연결". 답변은 한국어, '주인님' 보고체.
+- 테마: 무채색 다크/라이트, 상승 초록·하락 빨강(KR 선택 시 반대). 파랑 금지.
+- 토스 403 원인 = 공인 IP 미등록. 주인님 로그인 후 <공인IP-신> 등록(기존 <공인IP-구> 유지). IP 가 바뀌면 재등록 필요.
+- 토스 끊김 시 차트는 yfinance '지연 시세' 표시, 호가는 '연결 안 됨+사유'(추정 호가를 실시간처럼 보이지 않음).
+- 보유 종목이 없으면 마지막 검색 종목 또는 QQQ 표시. 재현 모드 종료. 저장 임시파일 이름 충돌 수정.
+- 웹 확인은 ego lite 만. 대시보드 탭이 여러 개 쌓이면 페이지 열기 시간 초과(탭 1개 'quant site' 유지).
+- 비밀 파일·키·data/admins.json 은 읽지 않음. PAPER_TRADING=True 유지.
 
 TEST_RESULT:
-- 커밋 때 `scripts/publish.py` 가 전체 테스트와 민감정보 검사를 실행(실패하면 올라가지 않음).
-- 전체 API 241건, ego lite 5개 화면(390px·1440px) 통과. `swift build` 통과(macOS 만). doctor 리허설 PASS 14 / WARN 1.
+- `.venv/bin/python -m pytest -q tests` : 875 passed, 12 warnings
+- `.venv/bin/python scripts/publish.py --check` : 통과
+- ego lite 맥 폭 마켓 화면: QQQ 호가·체결 갱신 확인.
 
 OPEN_RISKS/NEXT:
-- 미확인: iOS 빌드, 실제 Safari·iPhone, 실제 Gemini·Claude co-dev 실행과 그 권한 규칙.
-- co-dev: 보호 파일은 목록 방식이라 새 주문 스크립트는 수동 추가 필요, 8501 외 localhost 포트는 열려 있음.
-- 테스트 일부 경로가 실제 data/ 를 읽으려 함(co_dev/backlog.json, experiments.jsonl, research/).
-- V4·V4.1 맥 활성화 미실행, statarb 는 시장 중립 아님(백테스트 없음). Tailscale serve 옛 항목, 윈도우 PC 갱신 필요.
-다음 (주인님):
-1. `.venv/bin/python scripts/services.py stop --all && .venv/bin/python scripts/services.py start`
-2. `.venv/bin/python scripts/domain_setup.py`
-3. `.venv/bin/python setup/apply_claude_config.py` (doctor: allow 5건 누락)
-4. 시험 뒤 `.venv/bin/python scripts/ai_co_dev.py run --cycles 5`
+1. 호가 막대 색 마지막 수정(매수 초록·매도 빨강)은 화면 미확인.
+2. 새 테마의 아이폰 폭·데스크·AI 메시·설정 창·라이트 모드 미확인. 실제 iPhone, 텔레그램 실발송, tailnet 접속, 브라우저 콘솔 오류, Gemini smoke 미검증.
+3. 커밋은 주인님 요청 시에만. publish 시 market_data/daily 새 파일 약 344개 포함 가능(결정 필요).
+4. 유료 평가 실행은 주인님 승인 전 금지.

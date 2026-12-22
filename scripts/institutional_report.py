@@ -21,8 +21,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import modes  # noqa: E402
 import telemetry as telemetry_mod  # noqa: E402
 import xlsx_writer  # noqa: E402
+from client_comms import BRAND, render_period_telegram  # noqa: E402
 
 log = logging.getLogger("institutional_report")
 
@@ -350,22 +352,82 @@ def build_daily(date, state, nav, trades=None, benchmarks=None, telemetry=None, 
     d["microstructure_summary"] = x.get("microstructure_summary") or telemetry.get("microstructure_summary") or {}
     d["alpha_dsl_stats"] = x.get("alpha_dsl_stats") or telemetry.get("alpha_dsl_stats") or {}
     d["watchdog_alerts"] = x.get("watchdog_alerts")
+    d["pod"] = x.get("pod")
+    d["regime_rows"] = _regime_rows(x.get("regime_history"))
     d["summary"] = _summary(d)
     return _clean(d)
+
+
+def _regime_rows(history) -> list[list]:
+    """[날짜, 최우선 국면, 확률]. 확률이 없거나 균등('모름')인 날은 싣지 않는다."""
+    rows = []
+    for r in history or []:
+        post = _known_posterior(r.get("regime_posterior"))
+        if post:
+            top = max(post, key=lambda k: _f(post[k]) or 0)
+            rows.append([str(r.get("date", "")), top, _f(post[top])])
+    return rows
 
 
 def _summary(d) -> str:
     p = d["perf"]
     n = p.get("n_days", 0)
     if n < 1:
-        return "수익률을 계산할 순자산 이력이 부족하여 총평을 드릴 수 없습니다."
-    s1 = f"{d['date']} 기준 {d['book']} 장부 순자산은 {usd(p.get('nav'))}이며 전일 대비 {pct(p.get('day'))}, 누적 {pct(p.get('cum'))}입니다."
+        return "주인님, 순자산 이력이 부족하여 수익률과 위험 지표를 산출하지 못했습니다. 산출되지 않은 값은 추정해 채우지 않았습니다."
+    s1 = f"주인님, {d['date']} 평가 결과를 위험부터 보고드립니다."
+    s2 = f"현재 낙폭은 {pct(p.get('dd_now'))}, 최대 낙폭은 {pct(p.get('mdd'))}이며 일 손실 예산(-2.8%) 소진율은 {pct(p.get('loss_budget_used'), 1, False)}입니다."
+    s3 = f"{d['book']} 장부 순자산은 {usd(p.get('nav'))}, 전일 대비 {pct(p.get('day'))}, 누적 {pct(p.get('cum'))}입니다."
     q = d["benchmarks"]["QQQ"]["excess"]
-    s2 = (f"QQQ 대비 초과수익은 {pct(q)}입니다." if q is not None else "벤치마크 자료가 없어 초과수익은 산출하지 못했습니다.")
-    s3 = f"현재 낙폭은 {pct(p.get('dd_now'))}, 최대 낙폭은 {pct(p.get('mdd'))}이며 일 손실 예산(-2.8%) 소진율은 {pct(p.get('loss_budget_used'), 1, False)}입니다."
-    s4 = (f"거래일 {n}일로 표본이 {MIN_DAYS}일에 못 미쳐 통계 지표는 참고용으로만 보시길 권하며, 보수적으로 운용하겠습니다."
-          if d["sample_warning"] else "위험 한도를 준수하며 계획대로 운용하겠습니다.")
-    return " ".join([s1, s2, s3, s4])
+    s4 = (f"QQQ 대비 초과수익은 {pct(q)}입니다." if q is not None else "벤치마크 자료가 없어 초과수익은 산출하지 못했습니다.")
+    s5 = (f"거래일 {n}일로 표본이 {MIN_DAYS}일에 못 미쳐 통계 지표는 참고용이며, 위험 확대의 근거로 쓰지 않겠습니다."
+          if d["sample_warning"] else "위험 한도 안에서 계획대로 운용하겠습니다.")
+    return " ".join([s1, s2, s3, s4, s5])
+
+
+# ---------------------------------------------------------------- 사람이 읽는 표기(원시 JSON 금지)
+FAMILY_KO = {"claude": "Claude", "gemini": "Gemini", "antigravity": "Antigravity", "codex": "Codex"}
+USAGE_KEYS = (("calls", "호출"), ("ok", "성공"), ("fail", "실패"), ("timeouts", "시간초과"))
+DSL_STATUS = {"shadow": "그림자", "rejected": "기각", "promoted": "승격", "proposed": "제안"}
+
+
+def _plain(v) -> str:
+    """dict·list 를 중괄호 없는 '키 값 · 키 값' 문장으로 푼다."""
+    if isinstance(v, dict):
+        return " · ".join(f"{k} {_plain(x)}" for k, x in v.items()) or NA
+    if isinstance(v, (list, tuple)):
+        return ", ".join(_plain(x) for x in v) or NA
+    return NA if v is None else str(v)
+
+
+def _te_text(te) -> str:
+    """TE 연결을 큰 값부터 'A → B (0.073)' 로 적는다. 읽을 수 없으면 자료 없음."""
+    links = te.get("links") if isinstance(te, dict) else None
+    good = [(str(x["src"]), str(x["dst"]), _f(x.get("te"))) for x in links or []
+            if isinstance(x, dict) and x.get("src") and x.get("dst") and _f(x.get("te")) is not None]
+    return ", ".join(f"{a} → {b} ({v:.3f})" for a, b, v in sorted(good, key=lambda x: -x[2])) or NA
+
+
+def _usage_text(usage) -> str:
+    """모델 가족별 '가족: 호출 n · 성공 n · 실패 n · 시간초과 n'."""
+    lines = [f"{FAMILY_KO.get(k, k)}: " + " · ".join(f"{ko} {v.get(key, NA)}" for key, ko in USAGE_KEYS)
+             for k, v in sorted(usage.items()) if isinstance(v, dict)] if isinstance(usage, dict) else []
+    return " / ".join(lines) or NA
+
+
+def _dsl_blocks(dsl, empty) -> list:
+    """알파 DSL 요약 한 줄과 상위 수식 표(그림자·인과 통과·최신 순, 최대 10개)."""
+    items = [x for x in dsl.get("items") or [] if isinstance(x, dict)]
+    if dsl.get("total") is None and not items:
+        return [_tbl(["알파 DSL 항목", "값"], [[empty, ""]])]
+    head = f"전체 {dsl.get('total', len(items))}건 · 그림자 {dsl.get('shadow', NA)}건 · 기각 {dsl.get('failed', NA)}건"
+    blocks = [_tbl(["알파 DSL 항목", "값"], [["요약", head]])]
+    if items:
+        top = sorted(items, key=lambda x: str(x.get("ts") or ""), reverse=True)
+        top.sort(key=lambda x: (x.get("status") != "shadow", not x.get("causal_ok")))
+        blocks.append(_tbl(["ID", "상태", "인과검증", "수식"],
+                           [[str(x.get("id") or NA), DSL_STATUS.get(x.get("status"), str(x.get("status") or NA)),
+                             "통과" if x.get("causal_ok") else "미통과", str(x.get("formula") or NA)] for x in top[:10]]))
+    return blocks
 
 
 # ---------------------------------------------------------------- 구조(공용)
@@ -414,15 +476,12 @@ def _sections(d) -> list[tuple[str, list]]:
              [[pct(r["shock"], 0), pct(r["pnl_pct"]), usd(r["pnl_usd"])] for r in d["stress"]["rows"]])]))
     rp = _known_posterior(tel.get("regime_posterior"))
     rmt = tel.get("rmt") or {}
-    te = tel.get("transfer_entropy")
-    if isinstance(te, dict) and "links" in te and not te["links"]:
-        te = None                                           # 연결이 하나도 없으면 자료 없음
     reg_rows = [["HMM 국면 확률", ", ".join(f"{k} {pct(v, 1, False)}" for k, v in sorted(rp.items(), key=lambda kv: -(_f(kv[1]) or 0))) if rp else NA],
                 ["VIX", _vix_text(d.get("regime_vix"))],
                 ["흡수비(absorption ratio)", num(rmt.get("absorption_ratio"), 3) if _f(rmt.get("absorption_ratio")) is not None else NA],
                 ["유효 순위(effective rank)", num(rmt.get("effective_rank")) if _f(rmt.get("effective_rank")) is not None else NA],
                 ["순열 엔트로피", num(tel.get("permutation_entropy"), 3) if _f(tel.get("permutation_entropy")) is not None else NA],
-                ["Transfer Entropy 주도 흐름", (te if isinstance(te, str) else json.dumps(te, ensure_ascii=False)) if te else NA],
+                ["Transfer Entropy 주도 흐름", _te_text(tel.get("transfer_entropy"))],
                 ["기간구조(단기/3개월 변동성)", num(tel.get("vix_term_ratio"), 3) if _f(tel.get("vix_term_ratio")) is not None else NA],
                 ["변화점 확률(BOCPD)", pct(tel.get("bocpd_change_prob"), 1, False) if _f(tel.get("bocpd_change_prob")) is not None else NA]]
     out.append((SECTIONS[4], [_tbl(["항목", "값"], reg_rows)]))
@@ -440,8 +499,8 @@ def _sections(d) -> list[tuple[str, list]]:
         ["종목별 JSD", ", ".join(f"{k} {num(v, 3)}" for k, v in sorted(jbs.items())) if jbs else empty],
         ["반증으로 축소된 주문(스트레스 승수<1)", ", ".join(reduced) or "없음" if syms else empty],
         ["반증으로 거부된 주문(켈리≤0)", ", ".join(refused) or "없음" if syms else empty],
-        ["VETO 내역", "; ".join(str(v) for v in vetoes) if vetoes else ("없음" if tel else empty)],
-        ["LLM 사용량", json.dumps(tel.get("llm_usage"), ensure_ascii=False) if tel.get("llm_usage") else empty]])]
+        ["VETO 내역", "; ".join(_plain(v) for v in vetoes) if vetoes else ("없음" if tel else empty)],
+        ["LLM 사용량", _usage_text(tel.get("llm_usage")) if tel.get("llm_usage") else empty]])]
     if ms:
         tele.append(_tbl(["모델 가족", "Brier", "LogLoss", "BSS", "n"],
                          [[k, num(v.get("brier"), 4), num(v.get("logloss"), 4), num(v.get("bss"), 3), str(v.get("n", NA))] for k, v in sorted(ms.items())]))
@@ -466,7 +525,7 @@ def _sections(d) -> list[tuple[str, list]]:
         gov.append(_para(f"데이터 정합성: {NA}"))
     else:
         probs = ig.get("problems") or []
-        gov.append(_para(f"데이터 정합성({ig.get('date', NA)}): " + ("이상 없음" if not probs else "; ".join(str(x) for x in probs))))
+        gov.append(_para(f"데이터 정합성({ig.get('date', NA)}): " + ("이상 없음" if not probs else "; ".join(_plain(x) for x in probs))))
     gov.append(_para("한계 고지: 본 수치는 모의·추정에 기반하며 생존편향, 체결 슬리피지, 표본 부족의 영향을 받습니다. 수익은 보장되지 않으며 과거 성과는 미래를 약속하지 않습니다."))
     if d["state_flags"]["emergency_halt"]:
         gov.append(_para("비상 정지(emergency_halt)가 활성 상태이며 모든 주문이 거부됩니다."))
@@ -501,27 +560,31 @@ def _v5_blocks(d, empty) -> list:
                        [[k, opt(v.get("spread_bps"), none=NA), opt(v.get("obi_l5"), none=NA), opt(v.get("vpin"), none=NA), opt(v.get("microprice_edge_bps"), none=NA),
                          {True: "예", False: "아니오"}.get(v.get("liquidity_cliff"), NA), str(v.get("asof") or NA)] for k, v in sorted(syms.items())]
                        or [[NA] + [""] * 6]))
-    dsl = d.get("alpha_dsl_stats") or {}
-    blocks.append(_tbl(["알파 DSL 항목", "값"], [[str(k), json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)] for k, v in dsl.items()]
-                       or [[empty, ""]]))
+    blocks += _dsl_blocks(d.get("alpha_dsl_stats") or {}, empty)
     al = d.get("watchdog_alerts")
     none_row = [NA_PREOP if al is None else "경보 없음", "", "", "", ""]
     blocks.append(_tbl(["감시 경보 시각", "종목", "종류", "사유", "조치"],
-                       [[str(a.get(k) or "") for k in ("ts", "symbol", "kind", "reason", "action")] for a in (al or [])[-20:]] or [none_row]))
+                       [[_plain(a.get(k) or "") if a.get(k) else "" for k in ("ts", "symbol", "kind", "reason", "action")] for a in (al or [])[-20:]] or [none_row]))
     return blocks
 
 
 def _cover(d):
     p = d["perf"]
-    return [["일자", d["date"]], ["통화", "USD"], ["모드", d["mode"]], ["장부", d["book"]],
+    pod = modes.normalize_pod(d.get("pod"))
+    return [["평가일", d["date"]], ["통화", "USD"], ["모드", d["mode"]], ["장부", d["book"]],
+            ["운용 pod(생성 시 설정)", modes.PODS[pod]["ko"] if pod else NA],
             ["NAV", usd(p.get("nav"))], ["전일 대비", pct(p.get("day")) if p.get("day") is not None else NA]]
 
 
 # ---------------------------------------------------------------- 렌더러
+def _classification(d) -> str:
+    return f"대외비 · 주인님 전용 · {d.get('book') or '모의'} 운용"
+
+
 def render_markdown(d) -> str:
     def cell(s):
         return str(s).replace("|", "\\|").replace("\n", " ")
-    L = [f"# 일일 운용 보고서 {d['date']}", ""]
+    L = [f"# 일일 운용 보고서 {d['date']}", "", f"{BRAND} · {_classification(d)}", ""]
     L += [f"- {k}: {v}" for k, v in _cover(d)] + [""]
     for i, (title, blocks) in enumerate(_sections(d), 1):
         L += [f"## {i}. {title}", ""]
@@ -539,9 +602,11 @@ CSS = (
     "*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;"
     "max-width:980px;margin:0 auto;padding:2.2em 1.2em 3em;line-height:1.65;font-size:15px;font-variant-numeric:tabular-nums}"
     "header.top{border-bottom:2px solid var(--acc);padding-bottom:.6em;margin-bottom:1.2em}"
-    "h1{font-size:1.7em;margin:0;letter-spacing:-.02em;color:#fff}.sub{color:var(--mut);font-size:.9em;margin-top:.2em}"
+    "h1{font-size:1.7em;margin:.15em 0;letter-spacing:-.02em;color:#fff}.sub{color:var(--mut);font-size:.9em;margin-top:.2em}"
+    ".brand{font-size:.75em;font-weight:700;letter-spacing:.18em;color:var(--acc)}.cls{float:right;font-size:.75em;color:var(--mut);border:1px solid var(--line);padding:1px 8px;border-radius:3px}"
+    ".tw{overflow-x:auto;-webkit-overflow-scrolling:touch}.na{color:var(--mut);margin:.4em 0}"
     "h2{font-size:1.2em;color:var(--acc);margin:1.8em 0 .5em;padding-bottom:.25em;border-bottom:1px solid var(--line)}"
-    "p{margin:.5em 0;text-align:justify;word-break:keep-all}"
+    "p{margin:.5em 0;word-break:keep-all;overflow-wrap:anywhere}"
     "table{border-collapse:collapse;width:100%;margin:.7em 0;font-size:.92em}th,td{border:1px solid var(--line);padding:5px 9px;text-align:left;vertical-align:top}"
     "th{background:#1c2733;color:#cfd8e3;font-weight:600}tr:nth-child(even) td{background:#131b24}"
     ".kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:1em 0}"
@@ -554,8 +619,9 @@ CSS = (
     "svg .ax{stroke:#3a4756;stroke-width:1}svg .br{fill:var(--acc)}"
     "footer{margin-top:2.5em;color:var(--mut);font-size:.8em;border-top:1px solid var(--line);padding-top:.7em}"
     "@page{size:A4;margin:14mm}"
-    "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,1fr)}}"
-    "@media print{body{background:#fff;color:#111;max-width:none;padding:0;font-size:11pt}h1{color:#000}h2{color:#123;border-color:#999;break-after:avoid;page-break-after:avoid}"
+    "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,1fr)}body{padding:1.2em .8em;padding-left:max(.8em,env(safe-area-inset-left));"
+    "padding-right:max(.8em,env(safe-area-inset-right));font-size:14px}.cls{float:none;display:inline-block;margin-bottom:.4em}table{font-size:.82em}th,td{padding:4px 6px}.kpi b{font-size:1.1em}}"
+    "@media print{.tw{overflow:visible}.brand{color:#0b4fbf}.cls{color:#444;border-color:#999}thead,tr:first-child{break-after:avoid}body{background:#fff;color:#111;max-width:none;padding:0;font-size:11pt}h1{color:#000}h2{color:#123;border-color:#999;break-after:avoid;page-break-after:avoid}"
     "h2.pb{break-before:page;page-break-before:always}.sub,footer,figcaption,.kpi .k{color:#444}"
     "table,figure,.kpi,tr{break-inside:avoid;page-break-inside:avoid}th{background:#eee;color:#000}tr:nth-child(even) td{background:#fff}th,td,.kpi,figure{border-color:#999}"
     ".kpi,figure{background:#fff}.kpi.pos b{color:#0a6b3a}.kpi.neg b{color:#a11}svg text{fill:#333}svg .ln{stroke:#0b4fbf}svg .ar{fill:#f3c4c2;stroke:#a11}svg .br{fill:#0b4fbf}}")
@@ -644,17 +710,17 @@ def _tone(v):
     return "" if x is None or x == 0 else ("pos" if x > 0 else "neg")
 
 
-def _html_doc(title, cover, sections, kpis=None, charts=None, footer="") -> str:
+def _html_doc(title, classification, asof, cover, sections, kpis=None, charts=None, footer="") -> str:
+    """charts: [(제목, svg, 비었을 때 문구)]."""
     e = _E
-    sub = " · ".join(f"{k} {v}" for k, v in cover[:4])
-    h = [f"<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    h = [f"<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
          f"<title>{e(title)}</title><style>{CSS}</style></head><body>",
-         f"<header class=\"top\"><h1>{e(title)}</h1><div class=\"sub\">{e(sub)}</div></header>",
+         f"<header class=\"top\"><span class=\"cls\">{e(classification)}</span><div class=\"brand\">{e(BRAND)}</div>"
+         f"<h1>{e(title)}</h1><div class=\"sub\">평가일 {e(str(asof))} · USD</div></header>",
          _kpi_html(kpis),
          "<table>" + "".join(f"<tr><th>{e(str(k))}</th><td>{e(str(v))}</td></tr>" for k, v in cover) + "</table>"]
-    for cap, svg in charts or []:
-        if svg:
-            h.append(f"<figure><figcaption>{e(str(cap))}</figcaption>{svg}</figure>")
+    for cap, svg, none in charts or []:
+        h.append(f"<figure><figcaption>{e(str(cap))}</figcaption>{svg or f'<p class=na>{e(none)}</p>'}</figure>")
     for i, (t, blocks) in enumerate(sections, 1):
         cls = ' class="pb"' if i in (3, 5, 7) else ""
         h.append(f"<section><h2{cls}>{i}. {e(t)}</h2>")
@@ -662,27 +728,34 @@ def _html_doc(title, cover, sections, kpis=None, charts=None, footer="") -> str:
             if b["t"] == "p":
                 h.append(f"<p>{e(str(b['s']))}</p>")
             else:
-                h.append("<table><tr>" + "".join(f"<th>{e(str(x))}</th>" for x in b["head"]) + "</tr>"
-                         + "".join("<tr>" + "".join(f"<td>{e(str(c))}</td>" for c in r) + "</tr>" for r in b["rows"]) + "</table>")
+                h.append("<div class=\"tw\"><table><tr>" + "".join(f"<th>{e(str(x))}</th>" for x in b["head"]) + "</tr>"
+                         + "".join("<tr>" + "".join(f"<td>{e(str(c))}</td>" for c in r) + "</tr>" for r in b["rows"]) + "</table></div>")
         h.append("</section>")
     h.append(f"<footer>{e(footer or '수익은 보장되지 않으며 과거 성과는 미래를 약속하지 않습니다. 본 수치는 모의·추정에 기반합니다.')}</footer></body></html>")
     return "".join(h)
 
 
+def _or(v, fmt, none=NA):
+    return none if _f(v) is None else fmt(v)
+
+
 def render_html(d) -> str:
     p, b = d["perf"], d["benchmarks"]
-    kp = [("순자산 NAV", usd(p.get("nav")), ""), ("전일 대비", pct(p.get("day")) if p.get("day") is not None else NA, _tone(p.get("day"))),
-          ("누적", pct(p.get("cum")) if p.get("cum") is not None else NA, _tone(p.get("cum"))),
-          ("최대 낙폭", pct(p.get("mdd")) if p.get("mdd") is not None else NA, "neg" if (p.get("mdd") or 0) < 0 else ""),
-          ("Sharpe", num(p.get("sharpe")), ""), ("QQQ 대비", pct(b["QQQ"]["excess"]) if b["QQQ"]["excess"] is not None else _bench_empty(d, "QQQ"), _tone(b["QQQ"]["excess"])),
-          ("SPY 대비", pct(b["SPY"]["excess"]) if b["SPY"]["excess"] is not None else _bench_empty(d, "SPY"), _tone(b["SPY"]["excess"])),
-          ("손실 예산 소진", pct(p.get("loss_budget_used"), 1, False) if p.get("loss_budget_used") is not None else NA, ""),
-          ("주식 비중", pct(d.get("exposure"), 1, False), "")]
+    mdd = _f(p.get("mdd"))
+    kp = [("순자산 NAV", _or(p.get("nav"), usd), ""), ("1D", _or(p.get("day"), pct), _tone(p.get("day"))),
+          ("누적", _or(p.get("cum"), pct), _tone(p.get("cum"))),
+          ("QQQ 대비", _or(b["QQQ"]["excess"], pct, _bench_empty(d, "QQQ")), _tone(b["QQQ"]["excess"])),
+          ("SPY 대비", _or(b["SPY"]["excess"], pct, _bench_empty(d, "SPY")), _tone(b["SPY"]["excess"])),
+          ("Sharpe", num(p.get("sharpe")), ""), ("최대 낙폭", _or(mdd, pct), "neg" if (mdd or 0) < 0 else ""),
+          ("손실 예산 사용률", _or(p.get("loss_budget_used"), lambda v: pct(v, 1, False)), "")]
     ser = d.get("series") or {}
     rp = _known_posterior((d.get("telemetry") or {}).get("regime_posterior"))
-    charts = [("자산곡선(순자산)", _svg_line(ser.get("equity"), "NAV", usd)), ("낙폭(고점 대비)", _svg_line(ser.get("dd"), "낙폭", pct, area=True)),
-              ("HMM 국면 확률", _svg_hbars(sorted(rp.items(), key=lambda kv: -(_f(kv[1]) or 0)), "국면 확률"))]
-    return _html_doc(f"일일 운용 보고서 {d['date']}", _cover(d), _sections(d), kp, charts)
+    empty = _empty(d)
+    charts = [("자산곡선(순자산)", _svg_line(ser.get("equity"), "NAV", usd), empty),
+              ("낙폭(고점 대비)", _svg_line(ser.get("dd"), "낙폭", pct, area=True), empty),
+              ("HMM 국면 확률", _svg_hbars(sorted(rp.items(), key=lambda kv: -(_f(kv[1]) or 0)), "국면 확률"), NA),
+              ("일별 국면 타임라인(막대 높이=확률)", _svg_regime_cols(d.get("regime_rows"), "국면"), NA)]
+    return _html_doc(f"일일 운용 보고서 {d['date']}", _classification(d), d["date"], _cover(d), _sections(d), kp, charts)
 
 
 def render_xlsx(d, path) -> Path:
@@ -704,18 +777,28 @@ def render_xlsx(d, path) -> Path:
 
 
 def render_telegram(d) -> str:
+    """주인님 앞 브리핑(10~14줄)."""
     p, t, b = d["perf"], d["trades"], d["benchmarks"]
-    L = [f"[{d['book']}] {d['date']} 일일 보고 (USD)",
-         f"NAV {usd(p.get('nav'))} / 전일 대비 {pct(p.get('day')) if p.get('day') is not None else NA}",
-         f"누적 {pct(p.get('cum')) if p.get('cum') is not None else NA} / YTD {pct(p.get('ytd')) if p.get('ytd') is not None else NA}",
-         f"QQQ 대비 {pct(b['QQQ']['excess']) if b['QQQ']['excess'] is not None else _bench_empty(d, 'QQQ')} / SPY 대비 {pct(b['SPY']['excess']) if b['SPY']['excess'] is not None else _bench_empty(d, 'SPY')}",
-         f"Sharpe {num(p.get('sharpe'))} / MDD {pct(p.get('mdd')) if p.get('mdd') is not None else NA}",
-         f"손실 예산 소진 {pct(p.get('loss_budget_used'), 1, False) if p.get('loss_budget_used') is not None else NA}",
-         f"승률 {pct(t.get('win_rate'), 1, False) if t.get('win_rate') is not None else NC} / PF {num(t.get('profit_factor'))}",
-         f"보유 {len(d['positions'])}종목 / 주식 비중 {pct(d.get('exposure'), 1, False)}"]
-    if d["sample_warning"]:
-        L.append(f"표본 경고: 거래일 {p.get('n_days', 0)}일(<{MIN_DAYS})")
-    return "\n".join(L[:10])
+    cover = dict(_cover(d))
+    tc = d.get("tca_summary") or {}
+    avg = (tc.get("avg") or {}).get("total_tca_bps")
+    tca = NO_FILL if not tc.get("n") else (NA if avg is None else f"평균 {num(avg, 1)}bps ({tc['n']}건 누적)")
+    one = lambda v: pct(v, 1, False)  # noqa: E731
+    note = (f"표본 경고: 거래일 {p.get('n_days', 0)}일(<{MIN_DAYS}), 지표는 참고용입니다." if d["sample_warning"]
+            else f"거버넌스: 거래일 {p.get('n_days', 0)}일 표본 기준입니다.")
+    L = [f"{BRAND} · 일일 보고",
+         f"주인님, 평가일 {d['date']} · [{d['book']}] 장부 · pod {cover['운용 pod(생성 시 설정)']} 보고드립니다."]
+    if (d.get("state_flags") or {}).get("emergency_halt"):
+        L.append("비상 정지 활성: 모든 주문이 거부됩니다.")
+    L += [f"NAV {_or(p.get('nav'), usd)} (USD)",
+          f"1D {_or(p.get('day'), pct)} / YTD {_or(p.get('ytd'), pct)} / 누적 {_or(p.get('cum'), pct)}",
+          f"SPY 대비 {_or(b['SPY']['excess'], pct, _bench_empty(d, 'SPY'))} / QQQ 대비 {_or(b['QQQ']['excess'], pct, _bench_empty(d, 'QQQ'))}",
+          f"Sharpe {num(p.get('sharpe'))} / MDD {_or(p.get('mdd'), pct)} / 손실 예산(-2.8%) 사용률 {_or(p.get('loss_budget_used'), one)}",
+          f"승률 {_or(t.get('win_rate'), one, NC)} / PF {num(t.get('profit_factor'))}",
+          f"보유 {len(d['positions'])}종목 / 주식 비중 {one(d.get('exposure'))}",
+          f"TCA {tca}",
+          f"{note} 수익은 보장되지 않습니다."]
+    return "\n".join(L[:14])
 
 
 def write_all(d, outdir=None) -> dict:
@@ -739,7 +822,8 @@ def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, d
     if p["n_days"]:
         q = _bench_ret((benchmarks or {}).get("QQQ"), p["n_days"])
         qc = _compound(q) if q is not None else None
-        sec.append(("기간 성과", [_para(f"기간 수익률은 {pct(p['cum'])}, 최대 낙폭 {pct(p['mdd'])}, 연율 변동성 {pct(p.get('vol'), 1, False)}입니다."
+        span = "이번 주" if kind == "weekly" else "이번 달"
+        sec.append(("기간 성과", [_para(f"주인님, {span} 운용을 위험부터 보고드립니다. 최대 낙폭 {pct(p['mdd'])}, 연율 변동성 {pct(p.get('vol'), 1, False)}이며 기간 수익률은 {pct(p['cum'])}입니다."
                                        + (f" QQQ 대비 초과수익은 {pct(p['cum'] - qc)}입니다." if qc is not None else " 벤치마크 자료가 없습니다."))]))
     else:
         sec.append(("기간 성과", [_para("순자산 이력이 부족하여 성과를 산출하지 못했습니다.")]))
@@ -831,13 +915,18 @@ def render_period_markdown(m) -> str:
 
 def render_period_html(m) -> str:
     p = m.get("metrics") or {}
-    kp = [("기간 수익률", pct(p.get("cum")) if p.get("cum") is not None else NA, _tone(p.get("cum"))),
-          ("최대 낙폭", pct(p.get("mdd")) if p.get("mdd") is not None else NA, "neg" if (p.get("mdd") or 0) < 0 else ""),
-          ("연율 변동성", pct(p.get("vol"), 1, False) if p.get("vol") is not None else NA, ""), ("거래일수", str(p.get("n_days", 0)), "")]
+    mdd = _f(p.get("mdd"))
+    none = NA if p.get("n_days") else NA_PREOP
+    kp = [("기말 NAV", _or(p.get("nav"), usd), ""), ("기간 수익률", _or(p.get("cum"), pct), _tone(p.get("cum"))),
+          ("최대 낙폭", _or(mdd, pct), "neg" if (mdd or 0) < 0 else ""), ("현재 낙폭", _or(p.get("dd_now"), pct), ""),
+          ("연율 변동성", _or(p.get("vol"), lambda v: pct(v, 1, False)), ""), ("Sharpe", num(p.get("sharpe")), ""),
+          ("Sortino", num(p.get("sortino")), ""), ("거래일수", str(p.get("n_days", 0)), "")]
     ser = m.get("series") or {}
-    charts = [("자산곡선(순자산)", _svg_line(ser.get("equity"), "NAV", usd)), ("낙폭(고점 대비)", _svg_line(ser.get("dd"), "낙폭", pct, area=True)),
-              ("일별 최우선 국면(막대 높이=확률)", _svg_regime_cols(m.get("regime_rows"), "국면"))]
-    return _html_doc(m["title"], [["일자", m["date"]], ["통화", "USD"]], m["sections"], kp, charts)
+    charts = [("자산곡선(순자산)", _svg_line(ser.get("equity"), "NAV", usd), none),
+              ("낙폭(고점 대비)", _svg_line(ser.get("dd"), "낙폭", pct, area=True), none),
+              ("일별 최우선 국면(막대 높이=확률)", _svg_regime_cols(m.get("regime_rows"), "국면"), NA)]
+    kind = "주간 메모" if m.get("kind") == "weekly" else "월간 LP 서한"
+    return _html_doc(m["title"], f"대외비 · 주인님 전용 · {kind}", m["date"], [["평가일", m["date"]], ["통화", "USD"]], m["sections"], kp, charts)
 
 
 # ---------------------------------------------------------------- 서사 계층(LLM 논평 + 결정론 수치 가드)
@@ -930,7 +1019,8 @@ def metrics_for_narrative(obj) -> dict:
 
 
 def _narrative_prompt(metrics: dict) -> str:
-    return ("아래 검증된 지표 JSON 만 근거로 한국어 LP 논평을 4~6문장으로 쓰세요. 주인님께 올리는 보고체, 절제된 어조, 원인과 결과를 잇는 서술, 리스크를 먼저 다룹니다. "
+    return ("아래 검증된 지표 JSON 만 근거로 한국어 LP 논평을 4~6문장으로 쓰세요. 계량 헤지펀드 CIO 가 주인님께 올리는 보고체, 절제된 어조, 원인과 결과를 잇는 서술, "
+            "리스크를 먼저 다루고 귀속·집행 품질·한계를 숨기지 않습니다. "
             "JSON 에 없는 숫자·종목·사건을 쓰지 말고, 숫자는 JSON 값을 반올림만 해서 인용하며 날짜·순번 숫자는 쓰지 마세요. 수익을 보장하는 표현은 금지입니다. "
             "논평 본문만 출력하세요.\n지표 JSON:\n" + json.dumps(metrics, ensure_ascii=False, sort_keys=True))
 
@@ -1063,7 +1153,7 @@ def _build_daily_report(date, mode, narrative, router, outdir):
     path = DATA / ("portfolio_state_live.json" if mode == "live" else "portfolio_state.json")
     state = common.load_state(path)
     d = build_daily(date, state, nav, trades, bm, _load(DATA / "telemetry.json", {}), _load(DATA / "anip_bus" / "latest.json", {}), mode, _load(DATA / "integrity.json"),
-                    extras=telemetry_mod.v5_inputs(DATA, date))
+                    extras={**telemetry_mod.v5_inputs(DATA, date), "pod": modes.get_pod(DATA / "mode.json"), "regime_history": _history(date)[-21:]})
     if narrative:
         apply_narrative(d, router)
     files = write_all(d, outdir)
@@ -1085,6 +1175,7 @@ def _build_period_report(kind, date, mode, narrative, router, outdir):
     m = (build_weekly_memo if kind == "weekly" else build_monthly_letter)(date, nav, reg, alpha, cal, bm, trades, telemetry_mod.v5_inputs(DATA, date))
     if narrative:
         apply_narrative(m, router)
+    m["book"] = "실전" if mode == "live" else "모의"
     out = Path(outdir) if outdir else DATA / "reports"
     out.mkdir(parents=True, exist_ok=True)
     md, ht = out / f"{date}_{kind}.md", out / f"{date}_{kind}.html"
@@ -1119,10 +1210,11 @@ def _send(summary, files, send_fn, doc_fn, tag=""):
 
 
 def deliver(date=None, send=True, send_fn=None, narrative=False, *, router=None, doc_fn=None, mode="paper", outdir=None) -> list[str]:
-    """일일 보고 생성 + (그 주 마지막 거래일이면) 주간 메모 + (그 달 마지막 거래일이면) 월간 서한, 텔레그램 요약(10줄 이내)과 .xlsx·.html 첨부.
+    """일일 보고 생성 + (그 주 마지막 거래일이면) 주간 메모 + (그 달 마지막 거래일이면) 월간 서한, 텔레그램 요약(14줄 이내)과 .xlsx·.html 첨부.
+    주간·월간이 있는 날은 일일 요약 뒤에 기간 브리핑을 한 통씩 더 보낸다.
     실패는 예외 대신 로그와 빈/부분 결과(생성된 파일 경로 목록)."""
     date = str(date or datetime.now().strftime("%Y-%m-%d"))
-    files, summary, extras = [], None, []
+    files, summary, extras, briefs = [], None, [], []
     try:
         d, fs = _build_daily_report(date, mode, narrative, router, outdir)
         files += fs
@@ -1132,16 +1224,19 @@ def deliver(date=None, send=True, send_fn=None, narrative=False, *, router=None,
     for kind, check in (("weekly", is_week_close), ("monthly", is_month_close)):
         try:
             if check(date):
-                _, fs = _build_period_report(kind, date, mode, narrative, router, outdir)
+                m, fs = _build_period_report(kind, date, mode, narrative, router, outdir)
                 files += fs
+                briefs.append(render_period_telegram(m))
                 extras.append("주간 메모" if kind == "weekly" else "월간 서한")
         except Exception as e:      # noqa: BLE001
             log.warning("%s 생성 실패: %s: %s", kind, type(e).__name__, e)
     if send and files:
         text = summary or f"[{date}] 보고서 일부만 생성됨"
         if extras:
-            text = "\n".join(text.splitlines()[:9] + ["첨부 포함: " + ", ".join(extras)])
+            text = "\n".join(text.splitlines()[:13] + ["첨부 포함: " + ", ".join(extras)])
         _send(text, files, send_fn, doc_fn, f"{date} ")
+        for brief in briefs:
+            _send(brief, [], send_fn, doc_fn)
     return files
 
 
@@ -1160,7 +1255,7 @@ def main(argv=None) -> int:
         summary = render_telegram(d)
     else:
         m, files = _build_period_report(a.kind, date, a.mode, a.narrative, None, None)
-        summary = f"[{m['title']}] 첨부를 확인해 주십시오."
+        summary = render_period_telegram(m)
     print("\n".join(files))
     if not a.no_send:
         _send(summary, files, None, None, f"{date} ")

@@ -6,98 +6,151 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import client_comms  # noqa: E402
 import common  # noqa: E402
 import modes  # noqa: E402
 import risk_policy  # noqa: E402
+import telemetry  # noqa: E402
 import trade_journal  # noqa: E402
 
-STYLE_KO = {"beast": "단타", "scalp": "스윙", "long": "장기투자"}
-LINE = "─" * 22
+STYLE_KO = {"scalp": "스윙"}
+LINE = client_comms.DIVIDER
+MISSING = client_comms.MISSING
+NO_FILL = "체결 없음"
 
 
 def exit_plan(pos: dict) -> str:
     """대략적인 매도 시기."""
-    mode = modes.position_mode(pos)
     target = f"목표 ${float(pos['target']):,.2f} 도달 시" if pos.get("target") else "추세 이탈 시"
     if pos.get("horizon"):
         return f"{pos['horizon']} ({target})"
-    if mode == "beast":
-        return f"당일 마감 전 정리 ({target} 즉시)"
-    if mode == "scalp":
-        try:
-            by = date.fromisoformat(pos["opened"]) + timedelta(days=modes.MODES["scalp"]["max_hold_days"])
-            return f"늦어도 {by:%m-%d} ({target} 즉시)"
-        except (KeyError, ValueError):
-            return f"7일 이내 ({target})"
-    return f"3~6개월 뒤 재평가 ({target})"
+    try:
+        by = date.fromisoformat(pos["opened"]) + timedelta(days=modes.MODES[modes.MODE]["max_hold_days"])
+        return f"늦어도 {by:%m-%d} ({target} 즉시)"
+    except (KeyError, ValueError):
+        return f"7일 이내 ({target})"
 
 
 def _money(x: float) -> str:
     return f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
 
 
-def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: str = "", now: datetime | None = None) -> str:
+def _pod_ko(key) -> str:
+    pod = modes.normalize_pod(key)
+    return modes.PODS[pod]["ko"] if pod else MISSING
+
+
+def _tca_line(done: list[dict], tca_rows) -> str:
+    if not done:
+        return NO_FILL
+    s = telemetry.tca_summary(tca_rows)
+    avg = s["avg"]["total_tca_bps"]
+    return MISSING if avg is None else f"평균 {avg:+.1f}bps ({s['n']}건)"
+
+
+def _benchmarks() -> list[str]:
+    """성적표의 같은 기간 누적 수익률. 기록이 없는 비교 대상은 그 사유를 적는다."""
+    import scorecard
+    s = scorecard.summary()
+    if not s["days"]:
+        return ["미집계(운영 전)"]
+
+    def v(key, none=MISSING):
+        x = (s.get(key) or {}).get("total")
+        return none if x is None else f"{x:+.2%}"
+
+    note = "" if s["days"] >= scorecard.MIN_DAYS else f" (표본 부족: {s['days']}일 < {scorecard.MIN_DAYS}일)"
+    return [f"누적 {s['days']}거래일{note}",
+            f"운용 {v('agents')} · SPY {v('spy', '미집계(SPY 기록 전)')} · QQQ {v('qqq')} · 규칙만 {v('rules')}"]
+
+
+def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: str = "", now: datetime | None = None,
+          *, pod: str | None = None, tca_rows: list[dict] | None = None, paper: bool | None = None) -> str:
+    """일일 운용 서한. pod·tca_rows 는 호출자가 그날 값을 넘길 때만 싣는다(재현 보고에 현재 값이 섞이지 않게)."""
     now = now or datetime.now()
+    book = "모의" if (common.is_paper() if paper is None else paper) else "실전"
     prices = {**state.get("last_prices", {}), **(market.get("prices") or {}), **state.get("last_prices", {})}
     equity = common.equity(state, prices)
-    start = float(session.get("start_equity") or state.get("prev_equity") or equity) or 1
-    initial = float(state.get("initial_capital") or equity) or 1
+    base = float(session.get("start_equity") or state.get("prev_equity") or 0)
+    initial = float(state.get("initial_capital") or 0)
     done = [r for r in rows if r.get("status", "체결") == "체결"]
     buys, sells = [r for r in done if r.get("side") == "BUY"], [r for r in done if r.get("side") == "SELL"]
-    realized = sum(r.get("realized_pnl") or 0 for r in sells)
-    cost = sum(r.get("fee") or 0 for r in done)
-    day = equity / start - 1
-    mode = session.get("mode") or modes.get_mode()
-    hit = day >= 0.05
-    broke = day <= -risk_policy.DAILY_LOSS_LIMIT
-    summary = ("오늘 목표 수익률 +5%를 달성했고, 이후에는 신규 진입을 엄격히 제한했습니다." if hit else
-               "손실 한도를 우선해 운용했으며, 오늘 목표 수익률 +5%에는 미치지 못했습니다.")
-    if not done:
-        summary = "진입 조건을 충족하는 기회가 없어 자본을 지켰습니다."
-    if broke:
-        summary = "손실 한도 -3%를 넘었습니다. 원인을 점검한 뒤 다음 거래일에 임하겠습니다."
+    closed = [r for r in sells if r.get("realized_pnl") is not None]
+    realized = sum(r["realized_pnl"] for r in closed)
+    fees = [r["fee"] for r in done if r.get("fee") is not None]
+    day = equity / base - 1 if base else None
+    hit = day is not None and day >= risk_policy.DAILY_TARGET
+    broke = day is not None and day <= -risk_policy.DAILY_LOSS_LIMIT
+    used = None if day is None else max(0.0, -day) / risk_policy.RISK_BUDGET
+    cash = float(state["cash_usd"]) / equity if equity else None
+    positions = state.get("positions") or {}
+    max_days = modes.MODES[modes.MODE]["max_hold_days"]
+
+    if day is None:
+        summary = "기준 자산 기록이 없어 당일 수익률은 산출하지 않았습니다."
+    elif broke:
+        summary = f"손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.1%}를 넘었습니다. 원인을 점검한 뒤 다음 거래일에 임하겠습니다."
+    elif not done:
+        summary = f"체결은 없었고 당일 수익률은 {day:+.2%}입니다. 조건을 벗어난 진입은 하지 않았습니다."
+    elif hit:
+        summary = f"당일 {day:+.2%}로 이익 목표 +{risk_policy.DAILY_TARGET:.1%}에 도달했습니다."
+    else:
+        summary = f"당일 {day:+.2%}입니다. 손실 한도를 우선해 운용했으며 이익 목표에는 미치지 못했습니다."
+
+    risk_state = MISSING if day is None else ("초과" if broke else "준수")
+    target_state = MISSING if day is None else ("달성" if hit else "미달")
     out = [
-        "QUANT TRADE AGENT",
-        "일일 운용 보고",
-        f"{now:%Y년 %m월 %d일} · {modes.MODES[mode]['ko']} · 모의투자",
+        "QUANT TRADE AGENT · 일일 운용 보고서",
+        f"{now:%Y년 %m월 %d일} · {book} 운용 · USD",
         LINE, "",
-        "주인님, 오늘 운용 결과를 보고드립니다.",
+        "■ CIO 요약",
+        "주인님, 오늘 운용 결과를 위험 규율부터 보고드립니다.",
         summary, "",
-        "■ 목표 점검",
-        f"이익 목표 +{risk_policy.DAILY_TARGET:.0%}      {'달성' if hit else '미달'} (오늘 {day:+.2%})",
-        f"손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.0%}      {'초과' if broke else '준수'}", "",
-        "■ 성과 요약",
+        "■ 위임 · 위험 예산",
+        f"손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.1%}      {risk_state}",
+        f"손실 예산 -{risk_policy.RISK_BUDGET:.1%}      사용률 {MISSING if used is None else f'{used:.0%}'}",
+        f"이익 목표 +{risk_policy.DAILY_TARGET:.1%}      {target_state} (보장하지 않습니다)",
+        f"전량 정리선 -{risk_policy.CIRCUIT_BREAKER:.1%} · 보유 최대 {max_days}일 · 매수 시 손절 필수", "",
+        "■ 순자산 · 수익",
         f"순자산가치(NAV)   ${equity:,.2f}",
-        f"당일 수익률       {day:+.2%} ({_money(equity - start)})",
-        f"누적 수익률       {equity / initial - 1:+.2%}",
-        f"실현손익          {_money(realized)}",
-        f"거래 비용         ${cost:,.2f}",
-        f"현금 비중         {float(state['cash_usd']) / equity if equity else 0:.0%}", "",
-        "■ 시장 환경",
-        f"국면 {market.get('regime', '-')} · VIX {market.get('vix', '-')}", "",
-        f"■ 금일 거래 ({len(buys)}건 매수 / {len(sells)}건 매도)",
+        f"일간 수익률       {MISSING if day is None else f'{day:+.2%} ({_money(equity - base)})'}",
+        f"누적 수익률       {f'{equity / initial - 1:+.2%}' if initial else MISSING}",
+        f"실현손익          {_money(realized) if closed else ('청산 없음' if done else NO_FILL)}",
+        f"거래 비용         {f'${sum(fees):,.2f}' if fees else (MISSING if done else NO_FILL)}",
+        f"집행 품질(TCA)    {_tca_line(done, tca_rows)}",
+        f"현금 비중         {MISSING if cash is None else f'{cash:.0%}'}", "",
+        "■ 거시 · 국면",
+        f"국면 {market.get('regime') or MISSING} · VIX {market.get('vix') if market.get('vix') not in (None, '', '-') else MISSING}",
+        f"운용 pod {_pod_ko(pod)}", "",
+        f"■ 체결 내역 ({len(buys)}건 매수 / {len(sells)}건 매도)",
     ]
     for r in done[-20:]:
         side = "매수" if r.get("side") == "BUY" else "매도"
         tail = f" · 손익 {_money(r['realized_pnl'])}" if r.get("realized_pnl") is not None else ""
         out.append(f"{str(r.get('time_kst', ''))[11:19]}  {r.get('ticker')} {side} {r.get('qty'):g}주 @ ${float(r.get('price') or 0):,.2f}{tail}")
     if not done:
-        out.append("체결이 없었습니다")
-    out += ["", "■ 계속 보유 중인 포지션"]
-    positions = state.get("positions") or {}
+        out.append(NO_FILL)
+    elif len(done) > 20:
+        out.append(f"외 {len(done) - 20}건은 상세일지를 확인해 주십시오.")
+    out += ["", "■ 보유 원장"]
     if not positions:
-        out.append("없습니다 (전액 현금)")
+        out.append("보유 없음 (전액 현금)")
     for t, p in positions.items():
-        px = float(prices.get(t, p["avg_price"]))
-        out += [f"▸ {t} [{STYLE_KO[modes.position_mode(p)]}] {p['qty']:g}주 · {px / p['avg_price'] - 1:+.2%}",
+        px = prices.get(t)
+        move = f"{float(px) / p['avg_price'] - 1:+.2%}" if px and p.get("avg_price") else f"평가가 {MISSING}"
+        tag = f" · pod {_pod_ko(p.get('pod'))}" if p.get("pod") else ""
+        stop = p.get("stop_loss") or p.get("stop")
+        out += [f"▸ {t} [{STYLE_KO[modes.position_mode(p)]}]{tag} {p['qty']:g}주 · {move}",
+                f"   손절 {f'${float(stop):,.2f}' if stop else MISSING} · 목표 {f'${float(p["target"]):,.2f}' if p.get('target') else MISSING}",
                 f"   예상 매도: {exit_plan(p)}",
-                f"   보유 근거: {p.get('reason') or '기록 없음'}"]
+                f"   논거: {p.get('reason') or MISSING}",
+                f"   무효화 조건: {p.get('falsification_trigger') or MISSING}"]
     notes = []
     if session.get("winddown"):
-        notes.append("Claude 토큰이 3% 미만이 되어 토론과 매매를 일찍 마쳤습니다. 남은 단타는 마감 5분 전에 정리하는 원칙을 따랐습니다.")
+        notes.append("Claude 토큰이 3% 미만이 되어 토론과 매매를 일찍 마쳤습니다. 보유분은 매매하지 않고 손절선과 손실 차단기만 유지했습니다.")
     hand = common.load_json(common.DATA / "handover.json", {}) or {}
     if hand.get("active"):
-        notes.append("안티그래비티 토큰이 5% 미만이라 번역을 Claude 가 인수했습니다.")
+        notes.append("Antigravity Pro 잔량 부족으로 Gemini API / Claude 대체 경로가 가동 중입니다.")
     if session.get("breaker"):
         notes.append("당일 손실이 차단 기준에 닿아 보유분을 모두 정리하고 매매를 끝냈습니다. 만회 매매는 하지 않았습니다.")
         chat = common.load_json(common.DATA / "chat_log.json", []) or []
@@ -106,14 +159,16 @@ def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: st
             notes.append(review[-1][:400])
     if notes:
         out += ["", "■ 운영 알림"] + [f"▸ {n}" for n in notes]
-    import scorecard
-    out += ["", "■ 성적표 (QQQ·규칙만 비교)", scorecard.line()]
-    out += ["", "■ 오늘의 교훈", lesson or "다음 거래일에도 손실 한도와 손절 원칙을 먼저 지키겠습니다.", "",
-            LINE, "상세 내역은 함께 올리는 일일 매매 상세일지(엑셀)를 확인해 주십시오. 이상 보고를 마칩니다.",
-            "자동 생성된 모의 운용 기록이며 투자 권유가 아닙니다. 수익은 보장되지 않습니다."]
+    out += ["", "■ 벤치마크"] + _benchmarks()
+    out += ["", "■ 거버넌스 · 맺음",
+            lesson or "다음 거래일에도 손실 한도와 손절 원칙을 먼저 지키겠습니다.",
+            f"한계: {book} 체결 기록이며 실제 슬리피지·유동성과 다를 수 있고, 짧은 표본으로는 실력과 운을 구분할 수 없습니다.",
+            "상세 내역은 일일 매매 상세일지(엑셀)를 확인해 주십시오. 이상 보고를 마칩니다.",
+            f"자동 생성된 {book} 운용 기록이며 투자 권유가 아닙니다. 수익은 보장되지 않습니다."]
     return "\n".join(out)
 
 
 def today(state: dict, market: dict, session: dict, lesson: str = "") -> str:
     d = trade_journal.trade_date()
-    return build(state, market, session, trade_journal.load(d), lesson)
+    tca = [r for r in telemetry.v5_inputs(common.DATA, d)["tca_rows"] if str(r.get("ts", ""))[:10] == d]
+    return build(state, market, session, trade_journal.load(d), lesson, pod=modes.get_pod(), tca_rows=tca)

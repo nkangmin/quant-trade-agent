@@ -164,14 +164,14 @@ export function createResearch({ api, els, previewFrame, isActive }) {
     title("오늘의 손실 방지");
     line(d.guard.blocked ? `손실 ${d.guard.streak}번 연속: 오늘 신규 매수 중단`
       : `연속 손실 ${d.guard.streak}번 (3번이면 오늘 매수 중단)${d.guard.no_rebuy.length ? ` · 재매수 금지 ${d.guard.no_rebuy.join(", ")}` : ""}${d.guard.relative_strength ? " · QQQ보다 약한 종목 차단 중" : ""}`);
-    if (d.by_mode.length) { title("모드별 성과"); body.appendChild(table(["모드", "청산", "승률", "실현손익"], d.by_mode.map((m) => [m.mode, m.closed, pct(m.win_rate, 0, false), usd(m.realized)]))); }
+    if (d.by_mode.length) { title("규칙별 성과"); body.appendChild(table(["구분", "청산", "승률", "실현손익"], d.by_mode.map((m) => [m.mode, m.closed, pct(m.win_rate, 0, false), usd(m.realized)]))); }
     if (d.backtest) {
       title(`진입 규칙 과거 검증 (${d.backtest.from} ~ ${d.backtest.to})`);
       const r = (v) => na(v, (x) => `${x > 0 ? "+" : ""}${x.toFixed(2)}R`);
-      body.appendChild(table(["모드", "조건", "앞 기간", "뒤 기간", "거래 수"], d.backtest.rows.map((x) => [x.mode, x.rule, r(x.before), r(x.after), x.n])));
+      body.appendChild(table(["구분", "조건", "앞 기간", "뒤 기간", "거래 수"], d.backtest.rows.map((x) => [x.mode, x.rule, r(x.before), r(x.after), x.n])));
       line("R = 손절까지의 거리를 1로 본 거래당 평균 손익. 음수는 과거에 손실이었다는 뜻입니다. 지금 목록의 종목만 본 결과라 실제보다 좋게 나올 수 있고, 앞으로의 수익을 보장하지 않습니다.");
     }
-    if (d.intraday && d.intraday.report.length) { title("단타 분봉·지수 (지금)"); d.intraday.report.forEach(line); }
+    if (d.intraday && d.intraday.report.length) { title("분봉·지수 (지금)"); d.intraday.report.forEach(line); }
     if (d.intraday && d.intraday.rows.length) {
       title(`분봉 진입 방식 검증 (${d.intraday.from} ~ ${d.intraday.to}, ${d.intraday.days}거래일)`);
       const two = (v) => v.map((x) => (x === null || x === undefined ? "-" : `${x > 0 ? "+" : ""}${x.toFixed(2)}%`)).join(" / ");
@@ -179,9 +179,9 @@ export function createResearch({ api, els, previewFrame, isActive }) {
       line(d.intraday.passed.length ? `통과: ${d.intraday.passed.join(", ")}` : "비용을 뺀 뒤 두 기간 모두 이익인 방식은 없습니다.");
     }
     if (d.engines && d.engines.research) { title("전 종목 공식 연구 판정"); d.engines.research.forEach(line); }
-    if (d.engines && d.engines.reports.length) { title("스윙·장기 엔진 (지금)"); d.engines.reports.forEach(line); }
+    if (d.engines && d.engines.reports.length) { title("연구 엔진 (지금)"); d.engines.reports.forEach(line); }
     if (d.engines && d.engines.long.length) {
-      title(`장기 전략 비교 (${d.engines.from} ~ ${d.engines.to})`);
+      title(`전략 비교 (${d.engines.from} ~ ${d.engines.to})`);
       body.appendChild(table(["방식", "연 수익률", "최대낙폭", "샤프"], d.engines.long.map((x) => [x.name, na(x.cagr, (v) => pct(v, 0)), na(x.mdd, (v) => pct(v, 0, false)), na(x.sharpe, String)])));
       line(`${d.engines.passed.length ? `통과: ${d.engines.passed.join(", ")}` : "균등보유보다 두 기간 모두 나은 방식은 없습니다."} 지금 목록의 종목으로 과거를 본 것이라 수익률이 크게 부풀어 있습니다.`);
     }
@@ -190,7 +190,8 @@ export function createResearch({ api, els, previewFrame, isActive }) {
     else {
       const host = el("div", "perf-chart"); body.appendChild(host);
       perfChart = window.LightweightCharts.createChart(host, { ...window.QTAChartCore.baseOptions((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()), ...window.QTAChartCore.touchOptions(true) });
-      perfChart.addAreaSeries({ lineColor: "#0a84ff", topColor: "rgba(10,132,255,.3)", bottomColor: "rgba(10,132,255,0)" }).setData(d.curve);
+      const token = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+      perfChart.addAreaSeries({ lineColor: token("--acc"), topColor: token("--acc-soft"), bottomColor: "rgba(0,0,0,0)" }).setData(d.curve);
       perfChart.timeScale().fitContent();
     }
   }

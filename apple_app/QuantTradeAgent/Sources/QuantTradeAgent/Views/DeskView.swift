@@ -85,7 +85,7 @@ struct DeskView: View {
 
     private func status(_ snap: Snapshot) -> some View {
         Section("상태") {
-            Row(title: "모드", value: snap.status?.modeKo ?? snap.status?.mode ?? "-")
+            Row(title: "운용 규칙", value: snap.status?.modeKo ?? snap.status?.mode ?? "-")
             if let regime = snap.market?.regime { Row(title: "국면", value: snap.regimeKo[regime] ?? regime) }
             Row(title: "단계", value: snap.status?.stage ?? "-")
             if let replay = snap.status?.replay { Row(title: "재현", value: replay, color: .orange) }

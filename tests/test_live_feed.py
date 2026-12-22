@@ -1,5 +1,8 @@
 import json
+import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -7,6 +10,8 @@ import dashboard  # noqa: E402
 import live_feed as lf  # noqa: E402
 import news_feed as nf  # noqa: E402
 
+import common  # noqa: E402
+import run_state  # noqa: E402
 
 def candle(ts, close, vol="10"):
     return {"timestamp": ts, "openPrice": "100", "highPrice": "110", "lowPrice": "90", "closePrice": str(close), "volume": vol}
@@ -104,3 +109,50 @@ def test_collector_pauses_during_replay(tmp_path, monkeypatch):
     (tmp_path / "replay_active.json").write_text("{}")
     assert lf.replaying()
 
+
+def test_save_json_concurrent(tmp_path):
+    path = tmp_path / "focus.json"
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda i: common.save_json(path, {"i": i}), range(200)))
+    assert "i" in json.loads(path.read_text()) and [p.name for p in tmp_path.iterdir()] == ["focus.json"]
+
+
+def test_replay_running(tmp_path):
+    flag, now = tmp_path / "replay_active.json", time.time()
+    assert not run_state.replay_running(tmp_path)
+    flag.write_text("{}")
+    assert run_state.replay_running(tmp_path)                                    # 갓 만든 표시
+    assert not run_state.replay_running(tmp_path, now + 7 * 3600)                # 버려진 표시
+    run_state.start("replay", "m", None, [], path=tmp_path / "run_state.json")
+    assert run_state.replay_running(tmp_path)
+    run_state.finish("completed", path=tmp_path / "run_state.json")
+    assert not run_state.replay_running(tmp_path)
+
+
+def test_stale_data_is_not_shown_as_live(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "DATA", tmp_path)
+    for sub in ("toss", "orderbook"):
+        (tmp_path / sub).mkdir()
+    old, new = 1_767_225_600, 1_767_830_400
+    files = {"toss/AAPL.json": {"d1": [[old, 1, 2, 0.5, 1.5, 9]], "m1": []},
+             "toss/AAPL.quote.json": {"price": {"last": 1.5}, "trades": [{"price": 1, "volume": 1, "ts": "t"}]},
+             "orderbook/AAPL.json": {"symbol": "AAPL", "asks": [{"price": 2, "volume": 1}], "bids": [], "estimated": True}}
+    for name, obj in files.items():
+        (tmp_path / name).write_text(json.dumps(obj))
+    assert not dashboard.book_live("AAPL")                                       # 새 파일이어도 추정 호가는 아니다
+    for name in files:
+        os.utime(tmp_path / name, (old, old))
+    live_feed_reason = lf.failure_reason("[HTTP 403] x")
+    (tmp_path / "live_status.json").write_text(json.dumps({"ok": False, "reason": live_feed_reason, "at": time.time()}))
+    book = dashboard.build_book("AAPL")
+    assert book["status"] == "offline" and not book["asks"] and not book["trades"] and book["quote"] is None
+    assert "403" in book["note"]
+    yf = {"source": "yfinance", "daily": [[old, 1, 2, 0.5, 1.5, 9], [new, 2, 3, 1, 2.5, 9]]}
+    chart = dashboard.build_chart("AAPL", "d", fetch=lambda s: yf)
+    assert chart["source"] == "yfinance" and chart["live"]["state"] == "delayed" and chart["quote"]["last"] == 2.5
+
+
+def test_failure_reason():
+    assert lf.failure_reason("fail:[HTTP 429] x") is None
+    assert "403" in lf.failure_reason("fail:[HTTP 403] x")
+    assert "secret" not in lf.failure_reason("boom secret")

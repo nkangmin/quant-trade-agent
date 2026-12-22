@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broker_router  # noqa: E402
+from client_comms import compose, header, money, section, status_tag  # noqa: E402
 import common  # noqa: E402
 import engine  # noqa: E402
 import fees  # noqa: E402
@@ -262,7 +263,7 @@ def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
         return {"executed": False, "results": [],
                 "verdict": {"verdict": "VETO", "violations": unsupported, "mdd": 0.0, "guard": "broker"}}
     market = market or load_market_meta()
-    mode = mode or modes.get_mode()
+    mode = modes.MODE                            # 옛 모드 이름을 넘겨도 단일 규칙
 
     use_live = live and not is_paper()
     if live and is_paper():
@@ -301,7 +302,7 @@ def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
     blocked = session.guard(proposal.get("orders", []), state) if state_path is None else []
     if state_path is None:
         blocked += loss_guard.violations(proposal.get("orders", []), state, mode)
-        if mode == "beast":
+        if modes.get_pod() == "micro":
             blocked += loss_guard.day_trade_violations(proposal.get("orders", []), state)
         blocked += engine.violations(proposal.get("orders", []), mode)
     if blocked:
@@ -342,6 +343,31 @@ def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
     return {"executed": True, "verdict": verdict, "results": results, "mode": "LIVE" if use_live else "PAPER", "invest_mode": mode}
 
 
+def _live_message(title: str, *blocks: str) -> str:
+    return compose(header(title, paper=is_paper(), pod=session.pod_label()), *blocks)
+
+
+def live_error_notice(e: Exception) -> str:
+    return _live_message("실전 주문 오류 통지", f"주인님, {status_tag('비상')} 실전 주문 처리 중 오류가 발생했습니다.",
+                         section("오류 내역", f"{type(e).__name__}: {e}"),
+                         section("다음 조치", "/status 로 잔고와 주문 상태를 확인해 주시기 바랍니다"))
+
+
+def live_result_notice(out: dict) -> str:
+    if not out.get("executed"):
+        why = out.get("error") or "; ".join((out.get("verdict") or {}).get("violations", []))
+        return _live_message("실전 주문 거부 통지", f"주인님, {status_tag('거부')} 실전 주문을 집행하지 않았습니다.",
+                             section("사유", why or "자료 없음"))
+    items = []
+    for r in out["results"]:
+        filled = r["filled_qty"] > 0
+        price = f" @ {money(r['avg_price'])}" if filled and r.get("avg_price") else ""
+        items.append(f"{status_tag('체결' if filled else '거부')} {r['side']} {r['ticker']} {r['filled_qty']:g}주{price} ({r['status']})")
+    return _live_message("실전 주문 체결 통지", "주인님, 실전 주문 처리 결과를 보고드립니다.",
+                         section("집행 내역", *(items or ["처리한 주문 없음"])),
+                         section("다음 조치", "/status 로 잔고를 확인해 주시기 바랍니다"))
+
+
 def _confirm_live(proposal: dict) -> bool:
     lim = LiveLimits.from_env(modes.get_mode())
     print("\n=== 실전 주문 확인 ===")
@@ -379,17 +405,12 @@ def main(argv=None) -> int:
             out = run(proposal, live=a.live)
     except Exception as e:
         if a.live:
-            notify(f"🚨 [실전 주문 오류] {type(e).__name__}: {e}\n/status 로 잔고를 확인하세요.")
+            notify(live_error_notice(e))
         raise
     (DATA / "executions.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     if a.live:
-        if out.get("executed"):
-            lines = [f"{r['side']} {r['ticker']} {r['filled_qty']:g}주 → {r['status']}" for r in out["results"]]
-            notify("📈 [실전 주문 결과]\n" + "\n".join(lines))
-        else:
-            why = out.get("error") or "; ".join((out.get("verdict") or {}).get("violations", []))
-            notify(f"⛔ [실전 주문 미집행] {why}")
+        notify(live_result_notice(out))
     return 0 if out.get("executed") else 3
 
 

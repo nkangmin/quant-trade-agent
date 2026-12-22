@@ -17,15 +17,15 @@ def frame(n=420, seed=1, drift=0.001):
     return pd.DataFrame({"open": c, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": r.integers(100, 300, n)}, index=idx)
 
 
-def test_each_mode_has_its_own_roster():
-    flat = lambda mode, n, found, held: [a for s in engine.agents(mode, n, found, held) for a in s]  # noqa: E731
-    assert flat("beast", 2, [], []) == [] and flat("scalp", 1, [], []) == []                  # 후보 없으면 토큰 0
-    day = flat("beast", 1, ["NVDA"], [])
-    assert day == ["02", "06", "11", "18", "19"]                                              # 단타는 토론 없이 짧게
-    swing, long_ = flat("scalp", 1, ["NVDA"], ["AAPL"]), flat("long", 1, [], [])
+def test_each_engine_has_its_own_roster():
+    flat = lambda kind, n, found, held: [a for s in engine.agents(kind, n, found, held) for a in s]  # noqa: E731
+    assert flat("intraday", 2, [], []) == [] and flat("swing", 1, [], []) == []               # 후보 없으면 토큰 0
+    day = flat("intraday", 1, ["NVDA"], [])
+    assert day == ["02", "06", "11", "18", "19"]                                              # 분봉 pod 는 토론 없이 짧게
+    swing, long_ = flat("swing", 1, ["NVDA"], ["AAPL"]), flat("long", 1, [], [])
     assert swing[0] == "21" and "07" not in swing and len(day) < len(swing) < len(long_)
     assert {"01", "03", "07", "08", "09", "10", "12"} <= set(long_)
-    assert flat("beast", 3, [], ["NVDA"]) == ["21"]
+    assert flat("intraday", 3, [], ["NVDA"]) == ["21"]
 
 
 def test_swing_buys_only_engine_signals(tmp_path, monkeypatch):
@@ -33,8 +33,10 @@ def test_swing_buys_only_engine_signals(tmp_path, monkeypatch):
     (tmp_path / "engine_swing.md").write_text("[스윙 엔진]\n오늘 신호:\n- MSFT: 눌림 · 1\n", encoding="utf-8")
     buy = lambda t: [{"ticker": t, "side": "BUY"}]  # noqa: E731
     assert engine.violations(buy("MSFT"), "scalp") == [] and engine.violations(buy("NVDA"), "scalp")
-    assert engine.violations(buy("NVDA"), "long") == []
+    assert engine.violations(buy("NVDA"), "long")          # 옛 모드 이름도 단일 규칙
     assert engine.violations([{"ticker": "NVDA", "side": "SELL"}], "scalp") == []
+    monkeypatch.setattr(engine.modes, "get_pod", lambda *a: "macro")
+    assert engine.violations(buy("NVDA")) == []
 
 
 def test_engines_do_not_look_ahead():

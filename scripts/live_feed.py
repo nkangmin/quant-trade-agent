@@ -18,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import market_feed  # noqa: E402
 import microstructure  # noqa: E402
+import run_state  # noqa: E402
 from common import DATA, load_env, load_json, save_json  # noqa: E402
 
 TOSS_DIR = DATA / "toss"
@@ -31,7 +32,22 @@ INTERVAL = {"m1": "1m", "d1": "1d"}
 
 
 def replaying() -> bool:
-    return (DATA / "replay_active.json").exists()
+    return run_state.replay_running(DATA)
+
+
+def failure_reason(error: str) -> str | None:
+    """수집 오류 → 화면에 보일 사유(원문은 싣지 않는다). 잠깐 쉬면 되는 429 는 None."""
+    if "HTTP 429" in error:
+        return None
+    if "HTTP 403" in error:
+        return "토스 API 접근 거부(HTTP 403): 토스증권 Open API 의 '허용 IP'에 이 PC의 공인 IP를 등록해야 합니다."
+    if "HTTP 401" in error:
+        return "토스 API 인증 실패(HTTP 401): API 키를 확인하세요."
+    return "토스 시세 서버에서 데이터를 받지 못했습니다."
+
+
+def write_status(reason: str | None) -> None:
+    save_json(DATA / "live_status.json", {"ok": reason is None, "reason": reason, "at": time.time()})
 
 
 def watched_symbols(focus_path: Path | None = None, state_path: Path | None = None, now: float | None = None) -> list[str]:
@@ -125,19 +141,25 @@ def update_quote(client, symbol: str, toss_dir: Path | None = None) -> None:
     save_json(d / f"{symbol}.quote.json", q)
 
 
-def cycle(client, symbols: list[str], candles: bool = True, sleep=time.sleep) -> None:
+def cycle(client, symbols: list[str], candles: bool = True, sleep=time.sleep) -> str | None:
+    """돌려주는 값: 실패 사유(정상이면 None)."""
+    reason = None
     for s in symbols:
-        market_feed.refresh_orderbook(client, [s])
+        res = market_feed.refresh_orderbook(client, [s]).get(s, "")
+        if res.startswith("fail:"):
+            reason = failure_reason(res)
         try:
             update_quote(client, s)
             if candles:
                 update_symbol(client, s)
         except Exception as e:  # noqa: BLE001
+            reason = failure_reason(str(e)) or reason
             if getattr(e, "status", None) == 429:   # 다른 수집기와 겹쳐 한도를 넘으면 잠시 쉰다
                 sleep(2)
             else:
                 print(f"{s} 시세 오류: {str(e)[:120]}", flush=True)
         microstructure.update(s, DATA)
+    return reason
 
 
 def main(argv=None) -> int:
@@ -147,7 +169,11 @@ def main(argv=None) -> int:
     load_env()
     from toss_api_client import TossClient
     # 토스 시세 한도(초당 15회)보다 충분히 낮게: 호출 간 0.25초 = 초당 최대 4회
-    client = TossClient(cooldown=0.25)
+    try:
+        client = TossClient(cooldown=0.25)
+    except Exception:  # noqa: BLE001
+        write_status("토스 API 키가 설정되지 않았습니다.")
+        raise
     if a.once:
         cycle(client, [a.once.upper()])
         return 0
@@ -164,7 +190,12 @@ def main(argv=None) -> int:
                 due = time.time() - last_candles.get(sym, 0) >= 3
                 if due:
                     last_candles[sym] = time.time()
-                cycle(client, [sym], candles=due)
+                reason = cycle(client, [sym], candles=due)
+                if not i:
+                    write_status(reason)
+                    if reason:                  # 막혀 있으면 천천히 다시 시도한다(풀리면 재시작 없이 복구)
+                        time.sleep(10)
+                        break
             if time.time() - last_others >= 6:
                 last_others = time.time()
         except Exception as e:  # noqa: BLE001

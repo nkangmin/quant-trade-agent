@@ -30,7 +30,7 @@ API_GETS = [
     "/api/snapshot", "/api/tickers", "/api/chart?symbol=AAPL", "/api/book?symbol=AAPL", "/api/microstructure?symbol=AAPL",
     "/api/news?symbol=AAPL", "/api/futures", "/api/pods", "/api/pod_signals", "/api/portfolio_opt", "/api/tca",
     "/api/telemetry", "/api/watchdog", "/api/research", "/api/alpha_dsl", "/api/performance", "/api/usage", "/api/org",
-    "/api/system", "/api/doctor", "/api/job", "/api/co_dev", "/api/journal", "/api/journal.xlsx", "/api/reports",
+    "/api/system", "/api/runtime_metrics", "/api/doctor", "/api/job", "/api/journal", "/api/journal.xlsx", "/api/reports",
 ]
 
 
@@ -48,6 +48,8 @@ def isolate(data_dir, monkeypatch):  # noqa: F811
     monkeypatch.setattr(insights.system, "__defaults__", (None, lambda name: None))       # ps 를 부르지 않는다
     monkeypatch.setattr(market_feed, "download", lambda symbols, interval, period: {})     # 네트워크 차단
     routes._chart_cache.clear()
+    monkeypatch.setattr(routes.host_metrics.services, "PIDS", data_dir / "pids")
+    routes.host_metrics._cache.clear()
 
 
 def serve(app):
@@ -265,27 +267,9 @@ def test_chart_fetches_missing_symbol_once(srv, monkeypatch):
     _, ck, _ = login(srv.port)
     for _ in range(2):
         js = call(srv.port, "GET", "/api/chart?symbol=MES&tf=d", cookie=ck)[2]
-    assert len(js["candles"]) == 2 and js["source"] == "yfinance" and calls == [("MES=F", "1d"), ("MES=F", "5m")]
+    assert len(js["candles"]) == 2 and js["source"] == "yfinance" and calls == [("MES=F", "1d"), ("MES=F", "5m"), ("MES=F", "1m")]
     (srv.data / "replay_active.json").write_text("{}")
-    assert call(srv.port, "GET", "/api/chart?symbol=IBM", cookie=ck)[2]["candles"] == [] and len(calls) == 2
-
-
-def test_co_dev(srv, monkeypatch):
-    _, ck, _ = login(srv.port)
-    monkeypatch.setitem(sys.modules, "ai_co_dev", None)            # 모듈 없음
-    assert call(srv.port, "GET", "/api/co_dev", cookie=ck)[2] == \
-        {"running": False, "backlog": [], "progress": {"done": 0, "total": 0}, "recent_cycles": []}
-    fake = types.SimpleNamespace(public_status=lambda: {"running": True, "backlog": [{"id": "a", "api_key": "LEAK"}]})
-    monkeypatch.setitem(sys.modules, "ai_co_dev", fake)
-    assert call(srv.port, "GET", "/api/co_dev", cookie=ck)[2] == {"running": True, "backlog": [{"id": "a"}]}
-    legacy = dashboard.make_server(0, auth_required=False)
-    threading.Thread(target=legacy.serve_forever, daemon=True).start()
-    try:
-        st, _, js = call(legacy.server_address[1], "GET", "/api/co_dev")
-        assert st == 200 and js["backlog"] == [{"id": "a"}]
-    finally:
-        legacy.shutdown()
-        legacy.server_close()
+    assert call(srv.port, "GET", "/api/chart?symbol=IBM", cookie=ck)[2]["candles"] == [] and len(calls) == 3
 
 
 def read_events(response, until, limit=10.0):

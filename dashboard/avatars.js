@@ -1,5 +1,5 @@
 "use strict";
-/* 에이전트 20명의 프로필 아이콘. 역할을 상징하는 선 그림을 DOM 으로 그린다(문자열 HTML 을 쓰지 않는다). */
+/* 에이전트 26명의 프로필 아이콘. 역할을 상징하는 선 그림을 DOM 으로 그린다(문자열 HTML 을 쓰지 않는다). */
 (function () {
   const NS = "http://www.w3.org/2000/svg";
   const P = (d) => ({ t: "path", a: { d } });
@@ -29,17 +29,31 @@
     "18": [P("M12 3l7.5 3v5.5c0 4.6-3.2 7.8-7.5 9.5C7.7 19.3 4.5 16.1 4.5 11.5V6z"), L(8.5, 12, 15.5, 12)], // 거부권자: 방패
     "19": [P("M3.5 11.5 20.5 4l-4 16-4.5-6.5z"), L(12, 13.5, 20.5, 4)],                                   // 집행: 종이비행기
     "20": [P("M4 14V9.5L17 5v14L4 14.5z"), P("M7.5 14.6 9 19.5h2.5l-1-4.2"), L(20, 9, 21, 9), L(20, 15, 21, 15)], // 리포터: 확성기
+    "21": [P("M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"), C(12, 12, 2.8)],                     // 감시원: 눈
+    "22": [R(4, 4, 16, 16, 2), P("M8 9h8M8 13h8M8 17h5")],                                                  // 기사 서류: 신문
+    "23": [P("M4 4h12v9H9l-3 3v-3H4z"), P("M19 9h1v9h-2v3l-3-3h-4")],                                       // 게시글 서류: 겹친 말풍선
+    "24": [R(4, 6, 16, 14, 2), P("M4 10h16M8 4v4M16 4v4")],                                                  // 일정 서류: 달력
+    "25": [P("M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"), P("M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1")], // 링크 서류: 고리
+    "GM-P": [P("M12 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2z")], // Gemini 상위 모델: 네 갈래 별
+    "GM-F": [P("M13 3 6 13h5l-1 8 8-11h-5z")], // Gemini 경량 모델: 번개
+    "AG-C": [P("M12 4 4 19h16z"), P("M8.5 19 12 12l3.5 7")], // 안티그래비티 Claude: 상승 삼각
+    "AG-T": [P("M4 7h9M8.5 4v3M6 7c1 5 4 8 7 9M12 7c-1 5-4 8-8 9"), P("M13 20l4-9 4 9M14.5 17h5")], // 번역
+    "CX-1": [P("M9 7 4 12l5 5M15 7l5 5-5 5")], // Codex: 코드 괄호
+    "CX-2": [P("M7 3h7l4 4v14H7z"), P("M14 3v5h4"), P("M10 13h5M10 17h5")], // Codex: 문서
   };
-  const HUE = { chief: 46, analysis: 205, debate: 268, decide: 32, dev: 168 };
-  const SPECIAL = { "05": 142, "06": 4, "18": 12, "19": 48 };
+  const HUE = { chief: 46, analysis: 205, debate: 268, decide: 32, dev: 168, watch: 190, backoffice: 222 };
+  const SPECIAL = { "05": 142, "06": 4, "18": 12, "19": 48, "GM-P": 222, "GM-F": 192, "AG-C": 282, "AG-T": 316, "CX-1": 152, "CX-2": 96 };
   function el(def) {
     const n = document.createElementNS(NS, def.t);
     for (const k in def.a) n.setAttribute(k, def.a[k]);
     return n;
   }
+  /* 파랑 대역(170~275도)은 보라~빨강 쪽으로 옮긴다 */
+  function noBlue(h) { const v = ((h % 360) + 360) % 360; return v >= 170 && v < 275 ? (v + 110) % 360 : v; }
+
   function make(agent, size) {
     const id = agent.id;
-    const hue = SPECIAL[id] !== undefined ? SPECIAL[id] : HUE[agent.team] + ((parseInt(id, 10) * 7) % 22) - 10;
+    const hue = SPECIAL[id] !== undefined ? SPECIAL[id] : (HUE[agent.team] ?? 215) + (((parseInt(id, 10) || 0) * 7) % 22) - 10;
     const s = document.createElementNS(NS, "svg");
     s.setAttribute("viewBox", "0 0 40 40");
     s.setAttribute("class", "avatar");
@@ -48,7 +62,7 @@
     const g = document.createElementNS(NS, "linearGradient");
     const gid = "ag" + id + "_" + Math.floor(Math.random() * 1e6);
     g.setAttribute("id", gid); g.setAttribute("x1", "0"); g.setAttribute("y1", "0"); g.setAttribute("x2", "1"); g.setAttribute("y2", "1");
-    [["0", `hsl(${hue} 78% 62%)`], ["1", `hsl(${(hue + 28) % 360} 70% 36%)`]].forEach(([o, c]) => {
+    [["0", `hsl(${noBlue(hue)} 78% 62%)`], ["1", `hsl(${noBlue(hue + 28)} 70% 36%)`]].forEach(([o, c]) => {
       const st = document.createElementNS(NS, "stop"); st.setAttribute("offset", o); st.setAttribute("stop-color", c); g.appendChild(st);
     });
     const defs = document.createElementNS(NS, "defs"); defs.appendChild(g); s.appendChild(defs);

@@ -108,7 +108,8 @@ def test_regime_classification():
     assert fmd.classify_regime(500, 490, 450, 55, 22) == "SIDEWAYS"
 
 
-def test_bear_crash_veto():
+def test_bear_crash_veto(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "DATA", tmp_path)   # 실제 ANIP 버스·시세 기록에 결과가 좌우되지 않게
     order = {"ticker": "NVDA", "side": "BUY", "qty": 15, "limit_price": 180.0, "stop_loss": 165.0, "target": 210.0}
     market = {"regime": "BEAR_CRASH", "prices": {"NVDA": 180.0}, "earnings": {}}
     v = rc.validate_orders({"orders": [order]}, _state(), market, today=date(2026, 11, 25))
@@ -172,11 +173,11 @@ def test_earnings_blackout_d2():
 def test_report_sections_and_split():
     state, market, verdict, rationale, lesson = st.demo_scenario()
     text = st.build_report(state, market, verdict, rationale, lesson)
-    for sec in ("[1] 계좌 총괄 현황", "[2] 시장 국면 & 블랙아웃 현황", "[3] 금일 매매 체결 상세",
-                "[4] 현재 보유 포트폴리오 전체 명세", "[5] 리스크 가디언"):
+    for sec in ("■ 위험 통제", "■ 계좌 총괄", "■ 시장 국면", "■ 금일 체결", "■ 보유 현황", "■ 다음 조치"):
         assert sec in text
-    assert "🟢 매수 NVDA" in text and "🔴 매도 TSLA" in text and "AAPL" in text
-    assert "Alpha" in text and "APPROVED" in text and lesson in text
+    assert "[체결] 매수 NVDA" in text and "[체결] 매도 TSLA" in text and "AAPL" in text
+    assert "주인님" in text and "페르소나" not in text and "Opus" not in text
+    assert "QQQ 대비 초과수익" in text and "APPROVED" in text and lesson in text
 
     paras = [f"문단{i} " + "가" * 900 for i in range(12)]
     long = "\n\n".join(paras)
@@ -253,12 +254,13 @@ def test_reconcile_modify_fills():
 def tmp_data(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "DATA", tmp_path)
     monkeypatch.setenv("PAPER_TRADING", "True")
+    monkeypatch.setattr(execute_order.engine, "violations", lambda *a, **k: [])   # 신호 필터는 test_engines 에서
     return tmp_path
 
 
 def test_paper_run_and_veto_blocks(tmp_data):
     market = {"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}
-    good = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 5, "limit_price": 180.0, "stop_loss": 165.0, "target": 210.0}]}
+    good = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 5, "limit_price": 180.0, "stop_loss": 175.0, "target": 195.0}]}
     out = execute_order.run(good, market=market)
     assert out["executed"] and out["mode"] == "PAPER"
     s = common.load_state()
@@ -283,7 +285,8 @@ def test_panic_sell_and_resume(tmp_data):
     o = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 1, "limit_price": 110.0, "stop_loss": 100.0}]}
     assert rc.validate_orders(o, s2, market)["verdict"] == "VETO"
     assert "해제" in tbl.handle_command("/resume") and not common.load_state()["emergency_halt"]
-    assert "총자산" in tbl.handle_command("/status")
+    status = tbl.handle_command("/status")
+    assert "NAV" in status and "주인님" in status and "활성 편성" in status
 
 
 def test_lessons_keep_20(tmp_path):
@@ -345,17 +348,17 @@ def test_live_run_syncs_before_validation(tmp_data, monkeypatch):
     live_env(monkeypatch)
     common.save_state(common.default_state(10_000.0))                    # 장부엔 $10,000 이 있다고 가정
     market = {"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}
-    prop = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 5, "limit_price": 180.0, "stop_loss": 165.0}]}
+    prop = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 4, "limit_price": 180.0, "stop_loss": 175.0, "target": 195.0}]}
     poor = LiveBroker("100.00", [])                                       # 실계좌는 $100 → 현금 부족 VETO
     out = execute_order.run(prop, live=True, client=poor, sleep=lambda s: None, market=market, now=OPEN_NOW)
     assert out["executed"] is False and any("현금 부족" in v for v in out["verdict"]["violations"])
     assert poor.log == []                                                 # 주문 전송 없음
     assert common.load_state()["cash_usd"] == 100.0                       # 장부가 실계좌로 덮어써짐
     common.save_state(common.default_state(5_000.0))                      # (peak_equity 도 실계좌 기준으로 초기화)
-    rich = LiveBroker("5000.00", [], statuses=[("FILLED", "5", "180")])
+    rich = LiveBroker("5000.00", [], statuses=[("FILLED", "4", "180")])
     out2 = execute_order.run(prop, live=True, client=rich, sleep=lambda s: None, market=market, now=OPEN_NOW)
     assert out2["executed"] and out2["mode"] == "LIVE" and rich.log == ["place"]
-    assert common.load_state()["positions"]["NVDA"]["stop_loss"] == 165.0  # ③ 손절가 저장
+    assert common.load_state()["positions"]["NVDA"]["stop_loss"] == 175.0  # ③ 손절가 저장
 
 
 def test_live_sync_failure_blocks_orders(tmp_data, monkeypatch):
@@ -398,9 +401,18 @@ def _state_with_stop(stop=170.0):
 
 def test_paper_buy_saves_stop_loss(tmp_data):
     market = {"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}
-    o = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 5, "limit_price": 180.0, "stop_loss": 165.0, "target": 210.0}]}
+    o = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 5, "limit_price": 180.0, "stop_loss": 175.0, "target": 195.0}]}
     execute_order.run(o, market=market)
-    assert common.load_state()["positions"]["NVDA"]["stop_loss"] == 165.0
+    assert common.load_state()["positions"]["NVDA"]["stop_loss"] == 175.0
+
+
+def test_live_notices_are_lp_style():
+    done = execute_order.live_result_notice({"executed": True, "results": [
+        {"side": "BUY", "ticker": "NVDA", "filled_qty": 2.0, "avg_price": 100.0, "status": "FILLED"}]})
+    refused = execute_order.live_result_notice({"executed": False, "verdict": {"violations": ["손절 없음"]}})
+    error = execute_order.live_error_notice(RuntimeError("x"))
+    assert "[체결] BUY NVDA 2주 @ $100.00" in done and "[거부]" in refused and "손절 없음" in refused and "[비상]" in error
+    assert all("주인님" in t and "QUANT TRADE AGENT" in t for t in (done, refused, error))
 
 
 def test_stop_loss_watchdog_triggers_paper(tmp_data):
@@ -408,7 +420,7 @@ def test_stop_loss_watchdog_triggers_paper(tmp_data):
     assert tbl.check_stop_losses(paper=True, price_fn=lambda syms: {"NVDA": 175.0}) == []   # 손절가 위: 유지
     assert "NVDA" in common.load_state()["positions"]
     alerts = tbl.check_stop_losses(paper=True, price_fn=lambda syms: {"NVDA": 169.0})
-    assert len(alerts) == 1 and alerts[0].startswith("🚨 [자동 손절 집행]") and "NVDA" in alerts[0]
+    assert len(alerts) == 1 and "자동 손절 집행" in alerts[0] and "주인님" in alerts[0] and "손절가 $170.00" in alerts[0] and "NVDA" in alerts[0]
     s = common.load_state()
     assert "NVDA" not in s["positions"] and "MSFT" in s["positions"]                         # 손절 미설정 종목은 유지
     assert abs(s["cash_usd"] - (1000 + 5 * 169.0)) < 1e-6
@@ -450,7 +462,9 @@ def test_pause_command_and_help(tmp_data):
     market = {"regime": "BULL_TREND", "prices": {"NVDA": 100.0}, "earnings": {}}
     buy = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 1, "limit_price": 100.0, "stop_loss": 90.0}]}
     assert rc.validate_orders(buy, s2, market)["verdict"] == "VETO"                           # 신규 주문 차단
-    assert "/pause" in tbl.handle_command("/help") and "신규 주문" in msg
+    help_text = tbl.handle_command("/help")
+    assert "/pause" in help_text and "신규 주문" in msg and "손절 보호는 유지" in msg and "주인님" in msg
+    assert tbl.handle_command("/codev_approve").split("\n\n", 1)[1] == help_text.split("\n\n", 1)[1] and "codev" not in help_text
     tbl.handle_command("/resume")
     assert common.load_state()["emergency_halt"] is False
 

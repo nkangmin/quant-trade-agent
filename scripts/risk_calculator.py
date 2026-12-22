@@ -1,7 +1,7 @@
 """결정론적 리스크 계산/검증기. 에이전트의 판단보다 이 코드의 VETO 가 우선한다.
 
 CLI:
-  python scripts/risk_calculator.py validate data/proposal.json [--mode beast|scalp|long]
+  python scripts/risk_calculator.py validate data/proposal.json 
   python scripts/risk_calculator.py size --equity 10000 --price 180 --stop-pct 0.07
 """
 from __future__ import annotations
@@ -128,6 +128,7 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
     earnings = dict(market.get("earnings", {}))
     orders = proposal.get("orders", [])
 
+    mode = modes.MODE if mode else None          # 옛 모드 이름은 모두 단일 규칙
     mc = modes.MODES[mode] if mode else None
     statarb_only: set[str] = set()      # statarb pod 라서 추가로 허용한 종목
     if mc:
@@ -137,8 +138,8 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
         cap_of = lambda r: caps.get(r, min(caps.values()))  # noqa: E731  모르는 국면이면 가장 보수적인 값
         single_cap, mdd_block = mc["max_single_weight"], mc["mdd_buy_block"]
         is_risk = modes.is_risk_asset
-        if mode == "long" and modes.get_pod() == "statarb":
-            statarb_only = set(modes.STATARB_SYMBOLS) - universe
+        if modes.get_pod() == "statarb":
+            statarb_only = set(modes.STATARB_SYMBOLS) - set(modes.UNIVERSE)   # 핵심 12종목 밖 페어는 실적일 확인 필수
             universe |= statarb_only
     else:
         universe, cap_of = None, regime_cap
@@ -200,10 +201,10 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
                     rr = (float(tg) - px) / (px - float(sl))
                     if rr < mc["min_rr"] - 1e-9:
                         violations.append(f"{t}: 손익비 {rr:.2f} < 최소 {mc['min_rr']}")
-                elif mode != "long":
+                else:
                     violations.append(f"{t}: {mc['ko']}는 목표가(target) 필수")
-            if mc and t in modes.LEVERAGED and mode != "beast":
-                violations.append(f"{t}: 레버리지 ETF는 야수 모드에서만 허용")
+            if mc and t in modes.LEVERAGED and side == "BUY":
+                violations.append(f"{t}: 레버리지 ETF 매수 금지")
             cost = qty * px
             if cost > cash + 1e-9:
                 violations.append(f"{t}: 현금 부족 (필요 ${cost:,.2f} / 가용 ${cash:,.2f})")
@@ -233,7 +234,7 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
         for t, v in val.items():
             if mc:
                 limit = mc["leveraged_weight"] if t in modes.LEVERAGED else (None if t in modes.INDEX_ETFS or not is_risk(t) else single_cap)
-                if limit is not None and v / total > limit + 1e-9:
+                if buys_present and limit is not None and v / total > limit + 1e-9:    # 매도만 하는 제안은 막지 않는다
                     violations.append(f"{t}: 종목 비중 {v/total:.1%} > {mc['ko']} 한도 {limit:.0%}")
             elif t in RISK_ASSETS and t != "QQQ" and v / total > single_cap + 1e-9:
                 violations.append(f"{t}: 단일 종목 비중 {v/total:.1%} > {single_cap:.0%}")
@@ -295,7 +296,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("validate")
     v.add_argument("proposal")
-    v.add_argument("--mode", default=None, help="beast | scalp | long (기본: data/mode.json)")
+    v.add_argument("--mode", default=None, help=argparse.SUPPRESS)
     v.add_argument("--no-log", action="store_true", help="VETO 감사 기록을 매매일지에 남기지 않는다")
     s = sub.add_parser("size")
     s.add_argument("--equity", type=float, required=True)
@@ -306,12 +307,12 @@ def main(argv=None) -> int:
         print(position_size(a.equity, a.price, a.stop_pct))
         return 0
     proposal = json.loads(Path(a.proposal).read_text(encoding="utf-8"))
-    mode = modes.normalize(a.mode) if a.mode else modes.get_mode()
+    mode = modes.get_mode()
     state = load_state()
     res = validate_orders(proposal, state, load_market_meta(), mode=mode)
     import loss_guard
     extra = loss_guard.violations(proposal.get("orders", []), state, mode)
-    if mode == "beast":
+    if modes.get_pod() == "micro":      # 분봉 엔진 pod: 당일 거래 문턱 추가
         extra += loss_guard.day_trade_violations(proposal.get("orders", []), state)
     import engine
     extra += engine.violations(proposal.get("orders", []), mode)

@@ -31,6 +31,7 @@ from quant_core import stat_econometrics as stat  # noqa: E402
 MIN_BARS = 60            # 이보다 봉이 적으면 사전확률은 거의 무정보(불확실성 크게)
 HORIZON = 5              # 일봉 5개
 EXPECTED = ("claude", "gemini")
+ROUND_MAX_AGE_SEC = 6 * 3600   # 이보다 오래된 pre 캐시는 라운드 구분에 쓰지 않는다
 CORPUS_DAYS = 14         # 이보다 오래된 이벤트는 모델에 넘기지 않는다
 UNCONFIGURED_SHRINK = 0.80   # Gemini 키 미설정(단일 가족) 시 크기 완만 축소
 MICRO_MAX_AGE_SEC = 900  # 이보다 오래된 호가·체결 지표는 쓰지 않는다
@@ -173,17 +174,30 @@ def _summary(b: dict) -> str:
             f"regime={ {k: round(v, 2) for k, v in b['regime_posterior'].items()} }")
 
 
-def _debate_beliefs(symbol: str, path=None) -> list[dict]:
-    """debate_log.json 의 단계 JSON 에서 Claude ANIP 믿음을 찾는다('anip' 가 dict|list, 또는 'beliefs' 배열)."""
+def fresh_steps(path=None, pre_file=None) -> dict:
+    """debate_log 의 이번 라운드 단계만. 최근 pre 캐시가 있으면 그 뒤에 쓴 것(자정을 넘겨도 유효), 없으면 오늘 날짜 기록만."""
     d = common.load_json(Path(path) if path else common.DATA / "debate_log.json", {}) or {}
-    steps = ((d.get("trade_mode") or {}).get("steps") or {}) if isinstance(d, dict) else {}
+    tm = (d.get("trade_mode") or {}) if isinstance(d, dict) else {}
+    cutoff = None
+    if pre_file and Path(pre_file).exists():
+        mtime = Path(pre_file).stat().st_mtime
+        if datetime.now().timestamp() - mtime < ROUND_MAX_AGE_SEC:
+            cutoff = datetime.fromtimestamp(mtime).replace(microsecond=0).isoformat()
+    today = tm.get("date") == datetime.now().date().isoformat()
+    times = tm.get("times") or {}
+    return {k: v for k, v in (tm.get("steps") or {}).items() if (str(times[k]) >= cutoff if cutoff and k in times else today)}
+
+
+def _debate_beliefs(symbol: str, path=None, family: str = "claude", pre_file=None) -> list[dict]:
+    """이번 라운드 단계 JSON 에서 해당 가족(기본 Claude)의 ANIP 믿음을 찾는다('anip' 가 dict|list, 또는 'beliefs' 배열)."""
+    steps = fresh_steps(path, pre_file)
     out = []
     for obj in steps.values():
         if not isinstance(obj, dict):
             continue
         cand = obj.get("anip", obj.get("beliefs"))
         for x in (cand if isinstance(cand, list) else [cand]):
-            if isinstance(x, dict) and str(x.get("symbol", "")).upper() == symbol and x.get("model_family") == "claude":
+            if isinstance(x, dict) and str(x.get("symbol", "")).upper() == symbol and x.get("model_family") == family:
                 try:
                     out.append(anip.validate_belief(x))
                 except anip.AnipError:
@@ -314,13 +328,15 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
     prior, feats = _prior(sym, charts, market)
     rule = feats.get("falsification_rule", {})         # 봉 부족이면 빈 규칙(감시는 경보만)
     beliefs = [prior]
+    roles: list[dict] = []
     notes: list[str] = []
     if phase == "pre":
         publish = False
     pre_file = Path(pre_path) if pre_path else common.DATA / "anip_pre.json"
     if use_llm:
         base = _summary(prior)
-        cl = [] if phase == "pre" else _debate_beliefs(sym, debate_path)
+        cutoff_file = pre_file if phase == "fuse" else None
+        cl = [] if phase == "pre" else _debate_beliefs(sym, debate_path, pre_file=cutoff_file)
         if not cl and phase == "full":
             b, why = _llm_belief("arbitrate", f"{sym} 방향 믿음({_BOTH})을 ANIP JSON 하나로만 낸다(model_family=claude). 사전확률: {base}. 스키마: {_SCHEMA}",
                                  callers, sym, router)
@@ -352,6 +368,8 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
             beliefs.append(g)
         elif why:
             notes.append(f"gemini:{why}")
+        # gemini_role.py 의 분석 역할 믿음. 아래에서 이것 없는 결과를 상한으로 삼는다.
+        roles = [] if phase == "pre" else _debate_beliefs(sym, debate_path, "gemini", cutoff_file)
     cal = calibration if calibration is not None else model_calibration.weights(anip.FAMILIES)
     unconfigured = bool(use_llm) and not gemini_client.available()      # 키 미설정 ≠ 런타임 실패
     expected = tuple(llm_router.fusion_expected_families()) or ("claude",) if unconfigured else EXPECTED
@@ -380,20 +398,55 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
         fused["size_multiplier"] = round(fused.get("size_multiplier", 0.0) * UNCONFIGURED_SHRINK, 5)
         fused["gemini_unconfigured"] = True
     attacker = _stress_attacker(callers, router) if use_llm and phase != "pre" else None
+    if attacker and roles:       # 두 번 평가해도 공격 호출은 한 번
+        attacker = _once(attacker)
     stress_feats = {"tail_corr": max(0.0, (feats.get("corr_qqq", 0.0) - 0.6) / 0.4) * 0.5, "event_risk": min(1.0, feats.get("branching", 0.0) * 0.5)}
     stress_feats.update(_micro_feats(sym))
-    side = belief_fusion.direction(fused)
-    stress = belief_fusion.falsify(fused, attacker, stress_feats, side)
-    stm = belief_fusion.stress_multiplier(stress)
-    kelly = belief_fusion.kelly_fraction(fused, stm)          # 현물 주문 게이트가 보는 값은 롱 전용
+
+    def size(f):
+        side = belief_fusion.direction(f)
+        stress = belief_fusion.falsify(f, attacker, stress_feats, side)
+        stm = belief_fusion.stress_multiplier(stress)
+        kelly = belief_fusion.kelly_fraction(f, stm)          # 현물 주문 게이트가 보는 값은 롱 전용
+        short = belief_fusion.kelly_fraction(f, stm, side="SHORT") if side == "SHORT" else 0.0
+        return side, stress, stm, kelly, short
+
+    side, stress, stm, kelly, short = size(fused)
+    if roles:      # Gemini 분석 역할은 줄이기만: 역할 믿음 없는 결과(fused)를 어떤 값도 넘지 못한다
+        gem = [b for b in beliefs if b["model_family"] == "gemini"]
+        low = min(roles + gem, key=lambda b: b["p_up"])                # Gemini 는 한 표만
+        beliefs = [b for b in beliefs if b["model_family"] != "gemini"] + [low]
+        with_roles = belief_fusion.fuse(beliefs, calibration=cal, expected_families=expected)
+        if unconfigured:
+            with_roles["size_multiplier"] = round(with_roles.get("size_multiplier", 0.0) * UNCONFIGURED_SHRINK, 5)
+            with_roles["gemini_unconfigured"] = True
+        r_side, r_stress, r_stm, r_kelly, r_short = size(with_roles)
+        with_roles["size_multiplier"] = min(with_roles["size_multiplier"], fused["size_multiplier"])
+        for key, mid in (("p_up", 0.5), ("expected_return_bps", 0.0)):     # 방향 확신도 키우지 않는다
+            if abs(with_roles[key] - mid) > abs(fused[key] - mid):
+                with_roles[key] = fused[key]
+        short = min(r_short, short) if r_side == side else 0.0
+        side = side if r_side == side else "FLAT"
+        kelly, stm, fused = min(r_kelly, kelly), min(r_stm, stm), with_roles
+        stress = r_stress
     fused["direction"] = side
-    fused["short_kelly"] = round(belief_fusion.kelly_fraction(fused, stm, side="SHORT"), 5) if side == "SHORT" else 0.0
+    fused["short_kelly"] = round(short, 5)
     fused["ts_utc"] = anip.now_utc()
     if publish:
         anip_bus.publish(sym, beliefs, fused, stress, bus_path)
     return {"symbol": sym, "ok": True, "fused": fused, "beliefs": beliefs, "stress": stress, "stress_multiplier": round(stm, 5),
             "kelly": round(kelly, 5), "escalated": escalated, "notes": notes, "published": bool(publish),
             "falsification_rule": rule}
+
+
+def _once(fn):
+    box: list = []
+
+    def call(*a, **k):
+        if not box:
+            box.append(fn(*a, **k))
+        return box[0]
+    return call
 
 
 # ── 3. 여러 종목 + 브리프 ───────────────────────────────────────────────────

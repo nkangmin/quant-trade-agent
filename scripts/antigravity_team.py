@@ -37,7 +37,9 @@ KST = timezone(timedelta(hours=9))
 OUT_DIR = DATA / "antigravity"
 SANDBOX = Path.home() / "Library" / "Caches" / "qta-antigravity"      # 프로젝트 밖의 빈 작업 폴더
 # 서류작업은 가벼운 Gemini Flash 만 쓴다. 2026-11-27 시험에서 gpt-oss 는 없는 기사 링크를 지어냈으므로 다른 모델로 자동 대체하지 않는다.
-MODEL = "gemini-3.8-flash-low"
+MODEL = "gemini-4-neon-low"
+# 분석 등급(pro)용 상위 모델. 번역·서류는 한도를 아끼려고 MODEL 을 그대로 쓴다.
+TOP_MODEL = "gemini-4-neon-high"
 # 앱으로 일 시킬 때 여는 폴더. 프로젝트(키·장부가 있는 곳) 대신 이 빈 폴더만 안티그래비티에 보여준다.
 APP_DIR = Path.home() / "Documents" / "antigravity-collect"
 # 안티그래비티는 백오피스 직원이다: 오려 붙이기, 일정표, 링크 정리만 한다. 분석·판단·검증 결론은 맡기지 않는다.
@@ -229,13 +231,15 @@ def run_agy(exe: str, prompt: str, runner=subprocess.run) -> str:
     return r.stdout or ""
 
 
-def collect(cutoff: str | None = None, runner=subprocess.run, exe: str | None = None) -> dict:
+def collect(cutoff: str | None = None, runner=subprocess.run, exe: str | None = None, roles: list[str] | None = None,
+            save: bool = True) -> dict:
+    """roles 를 주면 그 역할만 부른다. save=False 면 합치지 않고 rows 를 돌려준다(handover.backoffice 가 한 번에 합친다)."""
     exe = exe or agy_binary()
     if not exe:
-        return {"ok": False, "reason": "agy(안티그래비티 명령줄 도구)가 설치되어 있지 않습니다.", "items": 0}
+        return {"ok": False, "reason": "agy(안티그래비티 명령줄 도구)가 설치되어 있지 않습니다.", "items": 0, "quota": True, "by": "antigravity"}
     start, end = window(cutoff)
     items, failed, quota = [], [], False
-    for job in assignments():
+    for job in [j for j in assignments() if roles is None or j["role"] in roles]:
         role = job["role"]
         try:
             got = parse_items(run_agy(exe, prompt_for(role, job["symbols"], start, end, job["focus"]), runner), start, end, role)
@@ -249,6 +253,8 @@ def collect(cutoff: str | None = None, runner=subprocess.run, exe: str | None = 
             failed.append(role)
         items += got
     items = drop_dead_links(items)
+    if not save:
+        return {"ok": bool(items), "rows": items, "empty": failed, "quota": quota, "by": "antigravity"}
     out = {"ok": bool(items), "items": merge(items, end) if items else 0, "empty": failed, "quota": quota}
     if quota:
         out["reason"] = "안티그래비티 사용 한도가 소진되었습니다. 갱신 전에는 백오피스 자료 없이 진행합니다."
@@ -302,7 +308,7 @@ def main(argv=None) -> int:
     import handover
     common.load_env()                            # 인수인계 알림용. 팀원 프로세스에는 키를 넘기지 않는다
     r = handover.backoffice(a.cutoff)
-    print(json.dumps(r, ensure_ascii=False))
+    print(json.dumps({**r, "translation": handover.translate_news()}, ensure_ascii=False))
     return 0 if r["ok"] else 2
 
 

@@ -30,7 +30,6 @@
 | `/api/telemetry` | `anip, telemetry, hypotheses, usage_board` |
 | `/api/research` | `verdict, reason, declared, verdict_ts, docs, model_cards, gates, hypotheses, trials, alpha_lab, roles, literature, notes` |
 | `/api/alpha_dsl` | `available, stats{total,shadow,failed,items[{id,formula,ast,causal_ok,status,scores,ts}]}` |
-| `/api/co_dev` | `running, stop_requested, backlog[{id,title,priority,status}], progress{done,total}, recent_cycles[{id,task_id,title,status,debate[{who,verdict,text}],diff_summary,gate,ts}]` (모듈이 없으면 `stop_requested` 없이 빈 값) |
 | `/api/performance?view` | `equity, initial, total_return, mdd, buys, sells, closed, win_rate, realized, avg_win, avg_loss, profit_factor, rejected, curve, expectancy, worst_streak, by_mode, guard, backtest, intraday, engines, scorecard, experiments, integrity` |
 | `/api/usage` | `ts, tools` |
 | `/api/org` | `companies` |
@@ -51,7 +50,7 @@
 | `/api/focus` | `{symbol}` | `{focus}` |
 | `/api/command` | `{action, ...}` | `{ok,message}` (거절 409) |
 
-`action`: `start(mode)`, `stop`, `mode(mode)`, `pod(pod)`, `mode_info`, `shutdown`, `end_replay`, `auto_start(on)`, `restart_services`, `pause`, `resume`, `panic_sell(confirm)`, `status`, `refresh`, `send_journal`, `rehearsal`, `run_pod_scan`, `run_portfolio_opt`, `run_alpha_dsl`, `refresh_telemetry`.
+`action`: `start`, `stop`, `mode(mode)`(옛 앱 호환용, 규칙은 하나), `pod(pod)`, `mode_info`, `shutdown`, `end_replay`, `auto_start(on)`, `restart_services`, `pause`, `resume`, `panic_sell(confirm)`, `status`, `refresh`, `send_journal`, `rehearsal`, `run_pod_scan`, `run_portfolio_opt`, `run_alpha_dsl`, `refresh_telemetry`.
 시작·청산·분석 실행은 모의투자에서만. 실전 주문 입력 API 는 없다. 백그라운드 작업 진행은 `/api/job`.
 
 ## SSE `/api/stream`

@@ -1,6 +1,6 @@
 # 시스템 구조 V6 (웹·API·애플 앱)
 
-V4 는 `SYSTEM_ARCHITECTURE_V4.md`, API 계약은 `API_V6.md`, 공동개발 루프는 `AI_CO_DEV.md`. 안전 규칙은 `CLAUDE.md` 그대로다.
+V4 는 `SYSTEM_ARCHITECTURE_V4.md`, API 계약은 `API_V6.md`. 안전 규칙은 `CLAUDE.md` 그대로다.
 
 ## 구성
 ```
@@ -37,8 +37,5 @@ data/ 파일 → dashboard.py build_* → scripts/web_api/ (FastAPI+Uvicorn, RES
 
 현물 주식·ETF 는 롱 전용이다. 주문은 모두 기존 `risk_calculator`/`futures_risk` 판정을 거친다.
 
-## V7 공동개발 루프 `scripts/ai_co_dev.py`
-Gemini 설계·검토, Claude Code 교차검증·구현. 저장소 밖 worktree 의 `co-dev/auto` 에만 커밋하고 푸시하지 않는다. 테스트는 `sandbox-exec` 안에서 돈다. 실제 Gemini·Claude 로는 아직 돌려 보지 않았다.
-
 ## 확인 안 된 것
-iOS 빌드, 실제 Safari·iPhone 화면, 실제 Gemini·Claude 공동개발 실행.
+iOS 빌드, 실제 Safari·iPhone 화면.

@@ -16,6 +16,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import safety
 from common import DATA, load_json, save_json
 
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
@@ -23,6 +24,9 @@ VPIN_BUCKETS = 5
 MIN_TRADES = 5            # 방향이 분류된 체결이 이보다 적으면 vpin 은 None
 CLIFF_RESILIENCE = 0.25
 CLIFF_SPREAD_BPS = 50.0
+BOOK_MAX_AGE_S = 900      # 이보다 오래된 호가는 '지난 값'
+STATUS_NOTE = {"ok": "", "market_closed": "장 마감(호가 대기)", "stale": "지난 호가(갱신 지연)",
+               "no_data": "자료 없음(호가 수집 실패 또는 미수집)", "partial": "호가 없음(체결만)"}
 
 
 def _num(x) -> float | None:
@@ -116,12 +120,30 @@ KEYS = ("obi_l1", "obi_l5", "obi_l10", "mid", "microprice", "microprice_edge_bps
         "ask_depth_usd", "depth_resilience", "liquidity_cliff", "trade_flow_imbalance", "vpin", "trade_ts")
 
 
-def compute(symbol: str, book=None, quote=None) -> dict:
+def _status(out: dict, now: datetime) -> str:
+    """지표가 왜 비었거나 낡았는지. 장 시간은 safety 의 정규장 판정(휴장일 미반영)을 쓴다."""
+    try:
+        ts = datetime.fromisoformat(str(out.get("book_ts")))
+        age = now.astimezone().timestamp() - ts.astimezone().timestamp()
+    except (TypeError, ValueError):
+        age = None
+    if out.get("mid") is not None and age is not None and age <= BOOK_MAX_AGE_S:
+        return "ok"
+    if not safety.market_open_local(now.astimezone())[0]:
+        return "market_closed"
+    if out.get("mid") is not None:
+        return "stale"
+    return "partial" if out.get("n_trades") else "no_data"
+
+
+def compute(symbol: str, book=None, quote=None, now: datetime | None = None) -> dict:
     """호가·체결 dict → 지표 dict. 자료가 없거나 잘못된 항목은 None."""
     out = {"symbol": symbol, "asof": datetime.now().isoformat(timespec="seconds"),
            "book_ts": book.get("ts") if isinstance(book, dict) else None, "n_trades": 0, **dict.fromkeys(KEYS)}
     out.update(_book_metrics(book))
     out.update(_trade_metrics(quote))
+    out["status"] = _status(out, now or datetime.now())
+    out["status_note"] = STATUS_NOTE[out["status"]]
     return out
 
 

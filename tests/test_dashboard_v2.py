@@ -156,7 +156,7 @@ def test_snapshot_has_status_and_talk(srv):
     (d / "chat_log.json").write_text(json.dumps([{"ts": "t", "agent": "05", "ch": "trade", "to": "06", "text": "<b>x</b> 반박"},
                                                   {"agent": "99", "ch": "trade", "text": "bad"}]))
     snap = call(port, "GET", "/api/snapshot", cookie=ck)[2]
-    assert snap["status"]["mode"] in ("beast", "scalp", "long") and len(snap["status"]["modes"]) == 3
+    assert snap["status"]["mode"] == "scalp" and len(snap["status"]["modes"]) == 1
     assert [m["agent"] for m in snap["talk"]] == ["05"]
 
 

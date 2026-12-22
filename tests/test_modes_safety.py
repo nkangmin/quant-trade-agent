@@ -29,19 +29,20 @@ def env(tmp_path, monkeypatch):
 
 
 def test_mode_set_normalize_and_brief(env):
-    assert modes.get_mode() == "long"
-    for raw, want in (("1", "beast"), ("야수", "beast"), ("횡보", "scalp"), ("3", "long")):
-        assert modes.set_mode(raw) == want and modes.get_mode() == want
+    assert modes.get_mode() == modes.MODE == "scalp"
+    for raw in ("1", "야수", "횡보", "3", "long", "beast"):
+        assert modes.set_mode(raw) == modes.MODE and modes.get_mode() == modes.MODE
     with pytest.raises(ValueError):
         modes.set_mode("moon")
-    assert len(modes.brief("beast")) <= 600 and "회의" in modes.brief("scalp")
-    assert abs(sum(modes.alloc(m) for m in modes.MODES) - 1.0) < 1e-9
+    rule = modes.MODES[modes.MODE]
+    assert rule["max_hold_days"] == 7 and rule["regime_caps"] == common.REGIME_CAPS
+    assert len(modes.brief()) <= 600 and "회의" in modes.brief() and modes.alloc() == 1.0
 
 
 def test_universe_and_known_symbols(env):
-    assert modes.universe_for("long") == list(common.UNIVERSE)
-    assert "TQQQ" in modes.universe_for("beast") and "TQQQ" not in modes.universe_for("scalp")
-    assert set(common.UNIVERSE) <= modes.all_known_symbols() and "COIN" in modes.all_known_symbols()
+    assert modes.universe_for("long") == modes.universe_for("beast") == modes.universe_for()
+    assert set(common.UNIVERSE) <= set(modes.universe_for()) and "TQQQ" not in modes.universe_for()
+    assert {"COIN", "TQQQ"} <= modes.all_known_symbols()          # 옛 보유분은 동기화·전량정리에 남는다
 
 
 def _state(cash=10_000.0):
@@ -55,26 +56,32 @@ def _o(t, px, stop, target, qty):
 
 def test_mode_rules_in_validator(env):
     mk = {"regime": "BULL_TREND", "prices": {}, "earnings": {}}
-    ok = rc.validate_orders({"orders": [_o("COIN", 100, 97, 106, 10)]}, _state(), mk, mode="beast")
+    ok = rc.validate_orders({"orders": [_o("AMD", 100, 97, 106, 10)]}, _state(), mk, mode="beast")
     assert ok["verdict"] == "APPROVED", ok
-    # 손절 폭 초과 / 손익비 부족 / 목표 없음 / 유니버스 밖 / 레버리지는 야수만
-    for o, mode in ((_o("COIN", 100, 90, 120, 5), "beast"), (_o("COIN", 100, 97, 102, 5), "beast"),
-                    ({**_o("COIN", 100, 97, 106, 5), "target": None}, "beast"), (_o("ZZZZ", 100, 97, 106, 5), "beast"),
-                    (_o("TQQQ", 100, 97, 106, 5), "scalp")):
-        assert rc.validate_orders({"orders": [o]}, _state(), mk, mode=mode)["verdict"] == "VETO", (o, mode)
-    # 종목당 상한(야수 12%): 1,500달러 = 15%
-    assert rc.validate_orders({"orders": [_o("COIN", 100, 97, 106, 15)]}, _state(), mk, mode="beast")["verdict"] == "VETO"
+    # 손절 폭 초과 / 손익비 부족 / 목표 없음 / 유니버스 밖 / 레버리지 금지
+    for o in (_o("AMD", 100, 90, 120, 5), _o("AMD", 100, 97, 102, 5), {**_o("AMD", 100, 97, 106, 5), "target": None},
+              _o("ZZZZ", 100, 97, 106, 5), _o("TQQQ", 100, 97, 106, 5)):
+        for mode in ("beast", "scalp", "long"):
+            assert rc.validate_orders({"orders": [o]}, _state(), mk, mode=mode)["verdict"] == "VETO", (o, mode)
+    # 종목당 상한 15%: 1,600달러 = 16%
+    assert rc.validate_orders({"orders": [_o("AMD", 100, 97, 106, 16)]}, _state(), mk, mode="long")["verdict"] == "VETO"
+    # 상한을 넘긴 옛 보유분이 있어도 매도만 하는 제안은 막지 않는다
+    held = _state()
+    held["positions"] = {"AMD": {"qty": 30, "avg_price": 100, "mode": "long"}}
+    held["cash_usd"] -= 3000
+    sell = {"ticker": "AMD", "side": "SELL", "qty": 1, "limit_price": 100}
+    assert rc.validate_orders({"orders": [sell]}, held, mk, mode="scalp")["verdict"] == "APPROVED"
     # 모드 없음(None)이면 기존 규칙 그대로
     assert rc.validate_orders({"orders": [_o("NVDA", 100, 90, 120, 5)]}, _state(), mk)["verdict"] == "APPROVED"
 
 
 def test_live_limits_take_stricter_of_env_and_mode(env, monkeypatch):
     monkeypatch.setenv("LIVE_MAX_CAPITAL_USD", "1000")
-    lim = safety.LiveLimits.from_env("beast")
-    assert lim.max_orders_per_day == 30 and lim.daily_loss_pct == 3.0
+    lim = safety.LiveLimits.from_env(modes.MODE)
+    assert lim.max_orders_per_day == 20 and lim.daily_loss_pct == 3.0
     monkeypatch.setenv("LIVE_MAX_ORDERS_PER_DAY", "5")
     monkeypatch.setenv("LIVE_DAILY_LOSS_LIMIT_PCT", "9")
-    lim = safety.LiveLimits.from_env("beast")
+    lim = safety.LiveLimits.from_env(modes.MODE)
     assert lim.max_orders_per_day == 5 and lim.daily_loss_pct == 3.0      # .env 가 더 엄격하면 .env, 느슨하면 모드값
     assert safety.LiveLimits.from_env().max_orders_per_day == 5
 
@@ -105,11 +112,12 @@ def test_execute_cli_auto_gates(env, monkeypatch, tmp_path, capsys):
 
 def test_paper_fill_tags_mode_target_opened(env, monkeypatch):
     monkeypatch.setattr(execute_order.loss_guard, "day_trade_violations", lambda *a, **k: [])   # 단타 문턱은 전용 테스트에서 본다
-    mk = {"regime": "BULL_TREND", "prices": {"COIN": 100.0}, "earnings": {}}
-    out = execute_order.run({"orders": [_o("COIN", 100, 97, 106, 10)]}, market=mk, mode="beast")
-    assert out["executed"] and out["invest_mode"] == "beast"
-    pos = common.load_state()["positions"]["COIN"]
-    assert pos["mode"] == "beast" and pos["target"] == 106 and pos["opened"] == datetime.now().date().isoformat()
+    mk = {"regime": "BULL_TREND", "prices": {"AMD": 100.0}, "earnings": {}}
+    monkeypatch.setattr(execute_order.engine, "violations", lambda *a, **k: [])       # 신호 필터는 test_engines 에서
+    out = execute_order.run({"orders": [_o("AMD", 100, 97, 106, 10)]}, market=mk, mode="beast")
+    assert out["executed"] and out["invest_mode"] == "scalp"
+    pos = common.load_state()["positions"]["AMD"]
+    assert pos["mode"] == "scalp" and pos["target"] == 106 and pos["opened"] == datetime.now().date().isoformat()
 
 
 def _guard(monkeypatch, cmd):

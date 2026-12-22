@@ -7,7 +7,7 @@
   그래서 macOS sandbox-exec 로 문서·바탕화면·다운로드·드라이브·키 폴더의 읽기와 쓰기를 운영체제에서 막고 실행한다.
   막을 수 없으면(sandbox-exec 없음) 안티그래비티를 부르지 않는다.
 - 모델: Gemini Flash 남은 양이 5% 이상이면 그것, 아니면 안티그래비티의 Claude 묶음.
-  둘 다 5% 미만이면 Claude Code(haiku)가 인수하고 텔레그램으로 알린다. 결제하지 않는다.
+  둘 다 5% 미만이면 텔레그램으로 알리고 Gemini API(flash) → Claude Code(haiku, 사용률 85% 미만) 순으로 넘긴다. 결제하지 않는다.
 - 3시간에 한 번, 제목 25개까지.
 """
 from __future__ import annotations
@@ -83,35 +83,10 @@ def pick_model(exe: str, runner=subprocess.run) -> str | None:
     return None
 
 
-def translate_titles(titles: list[str], runner=subprocess.run, exe: str | None = None) -> tuple[dict[str, str], str]:
-    """(번역, 담당). 안티그래비티가 못 하면 Claude 가 맡는다."""
-    if not titles:
-        return {}, "없음"
-    exe = exe or ag.agy_binary()
-    model = None
-    if exe and SEATBELT.exists() and not handover.active():
-        model = pick_model(exe, runner)
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LANG") if k in os.environ}
-    env["PATH"] = "/usr/bin:/bin"
-    ag.SANDBOX.mkdir(parents=True, exist_ok=True)
-    try:
-        if model:
-            r = runner(agy_command(exe, prompt_for(titles), model), cwd=str(ag.SANDBOX), env=env, capture_output=True, text=True,
-                       timeout=240, stdin=subprocess.DEVNULL)
-            got = parse(r.stdout or "", titles)
-            if got:
-                return got, "안티그래비티"
-        if handover.active():
-            import web_control
-            claude = web_control.claude_binary()
-            if claude:
-                r = runner([claude, "-p", prompt_for(titles), "--model", "haiku", "--tools", "", "--strict-mcp-config"],
-                           cwd=str(ag.SANDBOX), env=web_control.claude_env(), capture_output=True, text=True, timeout=240,
-                           stdin=subprocess.DEVNULL)
-                return parse(r.stdout or "", titles), "Claude 인수"
-    except (subprocess.SubprocessError, OSError):
-        pass
-    return {}, "실패"
+def translate_titles(titles: list[str], runner=subprocess.run, exe: str | None = None, http=None,
+                     now: float | None = None) -> tuple[dict[str, str], str]:
+    """(번역, 담당). 순서·기록·알림은 handover.translate_titles 한 곳에서 정한다."""
+    return handover.translate_titles(titles, runner, http, now, exe)
 
 
 def pending(book: dict) -> list[str]:

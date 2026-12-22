@@ -50,15 +50,15 @@ def test_record_skips_holidays_and_missing_close(tmp_path, monkeypatch):
 
 def test_rules_only_book_obeys_the_same_guards_and_costs(monkeypatch):
     monkeypatch.setattr(common, "load_state", lambda path=None: state(1000))
-    market = {"regime": "BULL_TREND", "prices": {"COIN": 100.0, "HOOD": 50.0}, "earnings": {}}
-    bought = shadow.enter("beast", market["prices"], NOW, candidates=["COIN", "NOPE"], market=market)
+    market = {"regime": "BULL_TREND", "prices": {"XLK": 100.0, "HOOD": 50.0}, "earnings": {}}
+    bought = shadow.enter("scalp", market["prices"], NOW, candidates=["XLK", "NOPE"], market=market)
     book = shadow.load()
-    assert bought == ["COIN"] and book["cash_usd"] < 1000 and book["positions"]["COIN"]["stop_loss"] < 100
-    qty = book["positions"]["COIN"]["qty"]
-    assert qty * (100 - book["positions"]["COIN"]["stop_loss"]) <= 5.1 and qty * 100 <= 125
-    done = shadow.exits({"COIN": 80.0}, NOW, 200)
+    assert bought == ["XLK"] and book["cash_usd"] < 1000 and book["positions"]["XLK"]["stop_loss"] < 100
+    qty = book["positions"]["XLK"]["qty"]
+    assert qty * (100 - book["positions"]["XLK"]["stop_loss"]) <= 5.1 and qty * 100 <= 150
+    done = shadow.exits({"XLK": 80.0}, NOW, 200)
     assert done[0]["why"] == "손절" and done[0]["pnl"] < 0 and not shadow.load()["positions"]
-    assert shadow.enter("beast", market["prices"], NOW, candidates=["COIN"], market=market) == []   # 손실로 판 날 재매수 금지
+    assert shadow.enter("scalp", market["prices"], NOW, candidates=["XLK"], market=market) == []   # 손실로 판 날 재매수 금지
 
 
 def test_integrity_reports_problems_without_changing_anything(tmp_path, monkeypatch):

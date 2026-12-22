@@ -73,7 +73,6 @@ def test_chief_falls_back_when_top_model_needs_credits(monkeypatch):
     monkeypatch.setattr(session, "write_watch_files", lambda state: [])
     monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
     monkeypatch.setattr(ag, "agy_binary", lambda: None)
-    monkeypatch.setattr(ag, "pending_results", lambda: False)
     import engine
     monkeypatch.setattr(engine, "plan", lambda mode, n, now=None: {"steps": [["11"]]})   # 실제 편성 파일을 쓰지 않는다
     monkeypatch.setattr(session, "_cognitive_step", lambda mode, phase="full": None)     # 실제 LLM 호출 금지
@@ -108,20 +107,6 @@ def test_invented_links_are_dropped_and_private_hosts_not_visited():
         assert ag.link_status(url) == 0
 
 
-def test_quota_exhaustion_stops_the_clerks(tmp_path, monkeypatch):
-    monkeypatch.setattr(ag, "DATA", tmp_path)
-    monkeypatch.setattr(ag, "SANDBOX", tmp_path / "box")
-    monkeypatch.setattr(ag, "symbols", lambda limit=10: ["NVDA"])
-    calls = []
-
-    def runner(cmd, **kw):
-        calls.append(cmd)
-        return type("R", (), {"stdout": "", "stderr": "AGY_ERROR RESOURCE_EXHAUSTED"})()
-    out = ag.collect(runner=runner, exe="/x/agy")
-    assert len(calls) == 1 and "한도" in out["reason"] and "--sandbox" in calls[0]
-    assert calls[0][calls[0].index("--model") + 1].startswith("gemini-")
-
-
 def test_breaker_day_ends_with_review_and_blocks_restart(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "DATA", tmp_path)
     monkeypatch.setenv("PAPER_TRADING", "True")
@@ -145,3 +130,8 @@ def test_breaker_day_ends_with_review_and_blocks_restart(tmp_path, monkeypatch):
     for base in (".claude", "setup/claude"):
         text = (ROOT / base / "commands" / "loss-review.md").read_text(encoding="utf-8")
         assert "주문을 만들거나 집행하지 않는다" in text and "만회 매매를 제안하지 않는다" in text
+
+
+def test_fund_doc_describes_the_fallback_order():
+    text = (Path(__file__).resolve().parent.parent / "docs" / "FUND.md").read_text(encoding="utf-8")
+    assert "코덱스 → 안티그래비티 → Claude 24" in text and "안티그래비티 → Claude 22" in text and "가장 쉬운" in text

@@ -103,7 +103,8 @@ def test_missing_and_broken_files_do_not_crash(tmp_path, monkeypatch):
     snap = dashboard.build_snapshot()
     assert snap["messages"] == [] and snap["portfolio"] is None
     assert snap["cycle"]["running"] is False
-    assert len(snap["agents"]) == 21
+    assert len(snap["agents"]) == 32
+    assert snap["deployment"]["total_roster"] == 32 and snap["agents"][20]["id"] == "20" and snap["agents"][-1]["node"] and snap["agents"][25]["id"] == "25"
 
 
 def test_agents_table_is_complete():
@@ -163,7 +164,7 @@ def test_server_serves_page_and_api_with_security_headers(server):
     assert hd["X-Frame-Options"] == "DENY" and hd["X-Content-Type-Options"] == "nosniff"
     st, hd, body = req(server, "GET", "/api/snapshot")
     snap = json.loads(body)
-    assert st == 200 and snap["view"] == "paper" and len(snap["agents"]) == 21
+    assert st == 200 and snap["view"] == "paper" and len(snap["agents"]) == 32
     assert req(server, "GET", "/app.js")[0] == 200 and req(server, "GET", "/style.css")[0] == 200
 
 
@@ -235,3 +236,12 @@ def test_all_20_avatars_defined():
     js = (dashboard.WEB / "avatars.js").read_text(encoding="utf-8")
     for a in dashboard.AGENTS:
         assert f'"{a["id"]}": [' in js, a["id"]
+
+
+def test_external_state_claims_no_completion_without_success_record():
+    """호출·시도 시각만 있는 것은 완료로 보이지 않는다."""
+    health = {"now": 1_800_000_000.0, "gemini_key": True, "gemini_cool": False, "ag_resting": False, "codex_blocked": False,
+              "gemini_ts": 1_799_999_000.0, "codex_ts": 1_799_999_000.0, "digest_ts": None, "news_ko_ts": 1_799_999_000.0}
+    for agent in ("GM-P", "GM-F", "CX-1", "CX-2", "AG-T"):
+        state, text = dashboard.external_state(agent, health, False)
+        assert state == "idle" and "✓" not in text, agent

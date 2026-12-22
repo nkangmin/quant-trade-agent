@@ -14,9 +14,10 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (DATA, NAMES, RISK_ASSETS, add_lesson, equity, load_env, load_json,  # noqa: E402
+from common import (DATA, NAMES, RISK_ASSETS, add_lesson, equity, is_paper, load_env, load_json,  # noqa: E402
                     load_state, save_state)
 import trade_journal  # noqa: E402
+from client_comms import compose, disclaimer, header, money, pct, section, status_tag  # noqa: E402
 
 TG_LIMIT = 4096
 SAFE_LIMIT = 4000  # 여유분
@@ -54,22 +55,13 @@ def split_message(text: str, limit: int = SAFE_LIMIT) -> list[str]:
     return chunks
 
 
-def _pct(x: float) -> str:
-    return f"{x:+.2f}%"
-
-
-def _usd(x: float) -> str:
-    return f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
-
-
 def build_report(state: dict, market: dict, verdict: dict, rationale: dict | None = None,
                  lesson: str = "", now: datetime | None = None, tag: str = "") -> str:
-    now = now or datetime.now()
     prices = {**state.get("last_prices", {}), **market.get("prices", {})}
     eq = equity(state, prices)
     init = float(state["initial_capital"])
-    day_pnl = eq - float(state.get("prev_equity", eq))
     prev = float(state.get("prev_equity", eq)) or 1
+    day_pnl = eq - float(state.get("prev_equity", eq))
     cum = eq / init - 1 if init else 0
     base = state.get("qqq_baseline")
     qqq_now = prices.get("QQQ")
@@ -77,66 +69,50 @@ def build_report(state: dict, market: dict, verdict: dict, rationale: dict | Non
     cash = float(state["cash_usd"])
     rationale = rationale or {}
 
-    s1 = [
-        f"📊 [ 일일 운용 보고서 ] {now:%Y-%m-%d %H:%M} {tag}".strip(),
-        "━━━━━━━━━━━━━━━━",
-        "[1] 계좌 총괄 현황",
-        f"• 총 평가자산: ${eq:,.2f}",
-        f"• 금일 손익: {_usd(day_pnl)} ({_pct(day_pnl / prev * 100)})",
-        f"• 누적 수익률: {_pct(cum * 100)}",
-        f"• QQQ 대비 초과성과(Alpha): {_pct(alpha) if alpha is not None else 'N/A (기준 미설정)'}",
-        f"• USD 예수금: ${cash:,.2f} (현금 비중 {cash / eq * 100 if eq else 0:.1f}%)",
-    ]
+    v = verdict.get("verdict", "N/A")
+    risk = [f"{status_tag('승인' if v == 'APPROVED' else '거부' if v == 'VETO' else '주의')} 최종 판정 {v}",
+            f"포트폴리오 MDD {pct(verdict.get('mdd', 0) * 100, signed=False)}"]
+    if verdict.get("violations"):
+        risk.append("위반: " + "; ".join(verdict["violations"]))
+    if state.get("emergency_halt"):
+        risk.append(f"{status_tag('차단')} 긴급 정지 활성")
 
     blackout = market.get("blackout", [])
-    s2 = [
-        "[2] 시장 국면 & 블랙아웃 현황",
-        f"• 국면: {market.get('regime', 'N/A')} (주식 상한 {market.get('regime_cap', 0):.0%}) | VIX {market.get('vix', 'N/A')}",
-        f"• 실적 임박 매수 차단: {', '.join(blackout) if blackout else '해당 없음'}",
-    ]
+    regime = [f"국면 {market.get('regime', '자료 없음')} (주식 상한 {market.get('regime_cap', 0):.0%}) · VIX {market.get('vix', '자료 없음')}",
+              f"실적 임박 매수 차단: {', '.join(blackout) if blackout else '해당 없음'}"]
     if market.get("data_source") == "SYNTHETIC":
-        s2.append("• ⚠️ 합성(테스트) 데이터 기반 — 실거래 근거 아님")
+        regime.append(f"{status_tag('주의')} 합성(테스트) 데이터 기반: 실거래 근거 아님")
 
-    s3 = ["[3] 금일 매매 체결 상세 (Execution Log)"]
-    trades = state.get("trades_today", [])
-    if not trades:
-        s3.append("• 금일 체결 없음")
-    for tr in trades:
+    trades = []
+    for tr in state.get("trades_today", []):
         t = tr["ticker"]
-        icon = "🟢 매수" if tr["side"] == "BUY" else "🔴 매도"
         r = rationale.get(t, {})
-        blk = [
-            f"{icon} {t} ({NAMES.get(t, t)})",
-            f"  수량 {tr['qty']:g}주 @ 평균 ${tr['price']:,.2f} = ${tr['amount']:,.2f}",
-            f"  집행: {tr['method']} | 손절 {('$%.2f' % tr['stop_loss']) if tr.get('stop_loss') else '-'}"
-            f" / 목표 {('$%.2f' % tr['target']) if tr.get('target') else '-'}",
-            f"  근거: {r.get('analyst') or tr.get('reason') or '-'}",
-            f"  토론: {r.get('debate', '-')}",
-            f"  대가 페르소나: {r.get('persona', '-')}",
-        ]
-        s3.append("\n".join(blk))
+        trades.append("\n".join([
+            f"{status_tag('체결')} {'매수' if tr['side'] == 'BUY' else '매도'} {t} ({NAMES.get(t, t)})",
+            f"  · {tr['qty']:g}주 @ {money(tr['price'])} = {money(tr['amount'])}",
+            f"  · 집행 {tr['method']} · 손절 {money(tr.get('stop_loss') or None)} / 목표 {money(tr.get('target') or None)}",
+            f"  · 근거 {r.get('analyst') or tr.get('reason') or '자료 없음'}",
+            f"  · 토론 {r.get('debate') or '자료 없음'}"]))
 
-    s4 = ["[4] 현재 보유 포트폴리오 전체 명세", "종목 | 수량 | 평단→현재가 | 평가손익 | 수익률 | 비중"]
-    if not state["positions"]:
-        s4.append("• 보유 종목 없음 (전액 현금)")
+    held = []
     for t, p in sorted(state["positions"].items(), key=lambda kv: -kv[1]["qty"] * float(prices.get(kv[0], kv[1]["avg_price"]))):
         px = float(prices.get(t, p["avg_price"]))
-        pnl = (px - p["avg_price"]) * p["qty"]
-        s4.append(f"{t} | {p['qty']:g}주 | ${p['avg_price']:,.2f}→${px:,.2f} | {_usd(pnl)} | "
-                  f"{(px / p['avg_price'] - 1) * 100:+.2f}% | {p['qty'] * px / eq * 100 if eq else 0:.1f}%")
+        held.append(f"{t} {p['qty']:g}주 · {money(p['avg_price'])} → {money(px)} · {money((px - p['avg_price']) * p['qty'], signed=True)}"
+                    f" ({pct((px / p['avg_price'] - 1) * 100)}) · 비중 {pct(p['qty'] * px / eq * 100 if eq else 0, signed=False, digits=1)}")
 
-    v = verdict.get("verdict", "N/A")
-    s5 = [
-        "[5] 리스크 가디언(Opus) 최종 감사 & 자가 학습 메모",
-        f"• 판정: {'✅ APPROVED' if v == 'APPROVED' else '⛔ ' + v}",
-        f"• 포트폴리오 MDD: {verdict.get('mdd', 0) * 100:.2f}%",
-    ]
-    if verdict.get("violations"):
-        s5.append("• 위반: " + "; ".join(verdict["violations"]))
-    s5.append(f"• 오늘의 교훈: {lesson or '-'}")
-    s5.append("※ 본 보고서는 자동 생성된 운용 기록이며 투자 권유가 아닙니다.")
-
-    return "\n\n".join(["\n".join(s1), "\n".join(s2), "\n\n".join(s3), "\n".join(s4), "\n".join(s5)])
+    return compose(
+        header(f"일일 운용 보고서 {tag}".strip(), paper=is_paper(), now=now),
+        "주인님, 금일 운용 결과를 보고드립니다.",
+        section("위험 통제", *risk),
+        section("계좌 총괄", f"총 평가자산 {money(eq)}", f"금일 손익 {money(day_pnl, signed=True)} ({pct(day_pnl / prev * 100)})",
+                f"누적 수익률 {pct(cum * 100)}",
+                f"QQQ 대비 초과수익 {pct(alpha) if alpha is not None else '자료 없음 (기준 미설정)'}",
+                f"현금 {money(cash)} (비중 {pct(cash / eq * 100 if eq else 0, signed=False, digits=1)})"),
+        section("시장 국면", *regime),
+        section("금일 체결", *(trades or ["금일 체결 없음"])),
+        section("보유 현황", *(held or ["보유 종목 없음 (전액 현금)"])),
+        section("다음 조치", f"교훈: {lesson or '자료 없음'}"),
+        disclaimer())
 
 
 def send_telegram(text: str, token: str | None = None, chat_id: str | None = None, session=None) -> int:
@@ -183,7 +159,8 @@ def send_document(path: Path, caption: str = "", token: str | None = None, chat_
 def send_journal(state: dict, date: str | None = None) -> str:
     date = date or trade_journal.trade_date()
     path = trade_journal.save(date, state)
-    info = send_document(path, f"📒 주인님, {date} 일일 매매 상세일지를 올립니다. (뉴욕 거래일)")
+    info = send_document(path, compose(header("일일 매매 상세일지", paper=is_paper()),
+                                       f"주인님, {date} (뉴욕 거래일) 일일 매매 상세일지를 올립니다."))
     return f"{path.name} (텔레그램 접수 번호 {info.get('message_id')}, {info.get('file_size')}바이트)" if info else path.name
 
 
@@ -208,9 +185,8 @@ def demo_scenario() -> tuple[dict, dict, dict, dict, str]:
               "prices": {}, "data_source": "DEMO"}
     verdict = {"verdict": "APPROVED", "mdd": 0.0104, "violations": []}
     rationale = {
-        "NVDA": {"analyst": "펀더멘털 8/10, 기술 7/10, 심리 +3", "debate": "Bull 승: 데이터센터 수요 vs Bear: 밸류 부담(반박 수용)",
-                 "persona": "가치5 매크로6 성장9 역발상5 (평균 6.3)"},
-        "TSLA": {"analyst": "기술 4/10 약화, 심리 -2", "debate": "Bear 승: 마진 압박", "persona": "가치3 매크로5 성장6 역발상6 (평균 5.0)"},
+        "NVDA": {"analyst": "펀더멘털 8/10, 기술 7/10, 심리 +3", "debate": "Bull 승: 데이터센터 수요 vs Bear: 밸류 부담(반박 수용)"},
+        "TSLA": {"analyst": "기술 4/10 약화, 심리 -2", "debate": "Bear 승: 마진 압박"},
     }
     lesson = "실적 D-2 종목 신규매수 차단이 갭하락 손실을 회피함 — 규칙 유지"
     return state, market, verdict, rationale, lesson

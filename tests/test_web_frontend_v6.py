@@ -131,9 +131,24 @@ def test_commands_and_post_header():
                     "end_replay", "run_pod_scan", "run_portfolio_opt", "run_alpha_dsl", "refresh_telemetry"}
 
 
+def test_analysis_commands_wired_with_paper_lock_and_confirm():
+    control = read(WEB / "js" / "views" / "control.js")
+    sections = {"segDsl": ('id="segDsl"', 'id="segOpt"', {"run_alpha_dsl"}),
+                "segOpt": ('id="segOpt"', 'id="reports"', {"run_portfolio_opt", "run_pod_scan"}),
+                "strip": ('id="analysisStrip"', 'id="setRules"', {"run_alpha_dsl", "run_portfolio_opt", "run_pod_scan", "refresh_telemetry"})}
+    for name, (start, end, cmds) in sections.items():
+        part = HTML[HTML.index(start):HTML.index(end, HTML.index(start))]
+        buttons = re.findall(r'<button[^>]*data-cmd="([a-z_]+)"([^>]*)>', part)
+        assert {c for c, _ in buttons} == cmds, name
+        assert all("data-paper" in rest for _, rest in buttons), name
+        assert "job-note" in part, name
+    for cmd in sections["strip"][2]:
+        assert re.search(rf'^  {cmd}: ".*진행하시겠습니까\?",$', control, re.M), cmd
+
+
 def test_layout_invariants():
     css = "".join(read(WEB / "css" / f) for f in ("tokens.css", "layout.css", "components.css"))
-    for needle in ("--hit:44px", "100dvh", "overflow-x:clip", "calc(64px + env(safe-area-inset-bottom))", "scale(.97)", "tabular-nums",
+    for needle in ("--hit:44px", "100dvh", "overflow-x:clip", "calc(20px + env(safe-area-inset-bottom))", "scale(.97)", "tabular-nums",
                    "backdrop-filter", "prefers-color-scheme: light", "font-size:16px"):
         assert needle in css, needle
 
@@ -167,14 +182,15 @@ class Node {
   removeChild(k) { this.childNodes = this.childNodes.filter((c) => c !== k); return k; }
   remove() { if (this.parent) this.parent.removeChild(this); }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); if (k.startsWith("data-")) this.dataset[k.slice(5)] = String(v); if (k === "hidden") this.hidden = true; if (k === "value") this.value = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
   addEventListener(name, fn) { (this.on[name] = this.on[name] || []).push(fn); }
   fire(name, ev) { (this.on[name] || []).forEach((fn) => { try { const r = fn(Object.assign({ target: this, preventDefault() {} }, ev || {})); if (r && r.catch) r.catch((e) => errors.push(name + ": " + e + " " + e.stack)); } catch (e) { errors.push(name + ": " + e + " " + e.stack); } }); }
   all() { return this.childNodes.flatMap((c) => [c, ...c.all()]); }
   matches(sel) {
-    const m = sel.match(/^([a-z0-9]*)(?:\.([\w-]+))?((?:\[[\w-]+\])*)(:not\(\[hidden\]\))?$/);
+    const m = sel.match(/^([a-z0-9]*)(?:\.([\w-]+))?((?:\[[\w-]+(?:="[^"]*")?\])*)(:not\(\[hidden\]\))?$/);
     if (!m) throw new Error("selector " + sel);
-    return (!m[1] || this.tag === m[1]) && (!m[2] || this.classList.contains(m[2])) && (m[3].match(/[\w-]+/g) || []).every((a) => a in this.attrs) && !(m[4] && this.hidden);
+    return (!m[1] || this.tag === m[1]) && (!m[2] || this.classList.contains(m[2])) && [...m[3].matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([, a, v]) => a in this.attrs && (v === undefined || this.attrs[a] === v)) && !(m[4] && this.hidden);
   }
   querySelectorAll(sel) { const parts = sel.split(" "); let roots = [this];
     parts.forEach((p) => { roots = roots.flatMap((r) => r.all().filter((n) => (p[0] === "#" ? n.id === p.slice(1) : n.matches(p)))); }); return roots; }
@@ -212,21 +228,39 @@ const settle = async () => { for (let i = 0; i < 400; i++) await null; };
 const seen = {};
 (async () => {
   await settle();
-  for (const [btn, view] of [["pageTrade", "tradeLayout"], ["pageMarket", "marketView"], ["pageTelemetry", "telemetry"], ["pageResearch", "research"], ["pageSystem", "system"]]) {
+  for (const [btn, view] of [["pageHome", "homeView"], ["pageTrade", "tradeLayout"], ["pageMarket", "marketView"], ["pageTelemetry", "telemetry"], ["pageResearch", "research"]]) {
     byId(btn).fire("click"); await settle(); seen[view] = byId(view).textContent;
   }
+  byId("pageMarket").fire("click"); seen.tabSwitch = !byId("marketView").hidden && byId("homeView").hidden;
+  byId("pageTrade").fire("click");
+  byId("drawerSettings").fire("click"); await settle(); seen.settingsOpen = byId("settingsDlg").open;
+  seen.cats = ["Ana", "Rules", "Doc", "Svc", "Ctl"].map((c) => { byId("setTab" + c).fire("click"); return !byId("set" + c).hidden; });
+  await settle(); seen.settings = byId("settingsDlg").textContent;
+  byId("settingsClose").fire("click"); seen.settingsClosed = !byId("settingsDlg").open;
+  byId("rosterAll").fire("click"); seen.roster = byId("roster").textContent;
+  seen.cards = byId("roster").querySelectorAll(".agent-card").length;
+  seen.deploy = byId("deployCount").textContent + byId("stepper").textContent;
+  seen.floor = byId("feed").textContent; seen.strip = byId("anipStrip").textContent;
+  byId("fltOrders").fire("click"); seen.floorOrders = byId("feed").textContent; byId("fltAll").fire("click");
+  byId("tabWork").fire("click"); seen.work = [byId("feed").hidden, byId("workCard").hidden]; byId("tabTrade").fire("click");
   for (const id of ["paneNews", "paneFut", "paneJournal", "paneChart"]) { byId(id).fire("click"); await settle(); seen[id] = byId("paneBody").textContent; }
   byId("pageResearch").fire("click");
   for (const id of ["pageDsl", "pageOpt", "pageReports", "pagePerf", "pageAlpha"]) { byId(id).fire("click"); await settle(); seen[id] = byId("research").textContent; }
-  byId("legacyLog").open = true; byId("legacyLog").fire("toggle"); byId("tabDev").fire("click"); byId("tabTrade").fire("click"); byId("replayBtn").fire("click"); byId("replayBtn").fire("click");
-  byId("orgBtn").fire("click"); await settle(); seen.org = byId("orgBody").textContent;
-  byId("paletteBtn").fire("click"); byId("podSheetBtn").fire("click");
+  byId("tabDev").fire("click"); byId("tabTrade").fire("click"); byId("replayBtn").fire("click"); byId("replayBtn").fire("click");
+  byId("orgBtn").fire("click"); await settle(); seen.org = byId("orgBody").textContent; seen.orgInModal = byId("settingsDlg").open && !byId("setOrg").hidden;
+  byId("drawerPalette").fire("click"); byId("podSheetBtn").fire("click");
   EventSource.last.on.snapshot({ data: JSON.stringify(FIXTURES["/api/snapshot"]) });
   EventSource.last.on.telemetry({ data: JSON.stringify(FIXTURES["/api/telemetry"]) });
   EventSource.last.on.quote({ data: JSON.stringify({ quotes: { AAPL: { last: 1 } } }) });
   timers.slice().forEach((f) => { try { f(); } catch (e) { errors.push("timer: " + e); } }); await settle();
+  seen.sys = byId("sysBox").textContent; seen.pc = byId("pcBox").textContent; seen.perf = byId("perfBoxMesh").textContent; seen.routing = byId("routingBox").textContent;
+  byId("setTabPc").fire("click"); await settle(); seen.pcModal = !byId("setPc").hidden && byId("pcModal").textContent.length > 0;
+  byId("themeLight").fire("click"); seen.light = document.documentElement.attrs["data-theme"];
+  byId("themeSystem").fire("click"); seen.system = [document.documentElement.attrs["data-theme"] === undefined, localStorage.d.qta_theme];
   byId("viewLive").fire("click"); await settle();
   seen.liveStartDisabled = byId("startBtn").disabled;
+  seen.liveAnalysisDisabled = document.querySelectorAll("button[data-cmd]").filter((b) => /^run_|^refresh_telemetry$/.test(b.dataset.cmd)).map((b) => b.disabled);
+  seen.sessionDisabled = byId("sessionBtn").disabled;
   emit(JSON.stringify({ errors, seen, calls, sse: EventSource.last.url }));
 })().catch((e) => emit(JSON.stringify({ errors: ["driver: " + e + " " + e.stack] })));
 """
@@ -262,7 +296,7 @@ def bundle():
     """모듈을 즉시 실행 함수로 감싸 jsc 한 파일로 만든다."""
     out = [read(WEB / "trading.js"), read(WEB / "avatars.js")]
     name = lambda p: "M_" + p.stem
-    for rel in ("store", "ui", "api", "chart", "views/desk", "views/market", "views/mesh", "views/research", "views/control"):
+    for rel in ("store", "ui", "api", "chart", "views/desk", "views/market", "views/mesh", "views/research", "views/control", "views/home"):
         path = WEB / "js" / f"{rel}.js"
         src = read(path)
         body = IMPORT.sub(lambda m: f"const {{{m[1]}}} = M_{Path(m[2]).stem};", src)
@@ -270,6 +304,15 @@ def bundle():
         out.append(f"const {name(path)} = (() => {{\n{body}\nreturn {{{', '.join(EXPORT.findall(src))}}};\n}})();")
     app = re.sub(r'import\("\./js/(?:views/)?(\w+)\.js"\)', r"Promise.resolve(M_\1)", read(WEB / "app.js"))
     return "\n".join(out + [app])
+
+
+def home_fixture():
+    import home_view
+    j = {"rankings": {"KR|TOSS_SECURITIES_TRADING_AMOUNT|realtime": {"rankedAt": "2026-12-18T10:00:00+09:00", "rows": [
+        {"rank": 1, "symbol": "005930", "currency": "KRW", "last": 70000.0, "rate": 0.01, "volume": 1.0, "amount": 70000.0}]}},
+        "stocks": {"005930": {"name": "삼성전자", "shares": 10.0}}}
+    return {"cards": home_view.cards(j, {}), "ranking": home_view.ranking(j, "all", "tamount", "realtime"), "schedule": [], "calendar": {},
+            "sectors": {}, "sector_stocks": {}, "investor": {}, "investor_rank": {}, "errors": {}, "asof": None, "fx": None}
 
 
 def test_every_screen_renders_with_server_payloads(srv, tmp_path):
@@ -283,14 +326,15 @@ def test_every_screen_renders_with_server_payloads(srv, tmp_path):
         status, _, body = call(srv.port, "GET", url, cookie=cookie)
         assert status == 200, url
         fixtures[url.split("?")[0]] = body
+    fixtures["/api/market_home"] = home_fixture()
+    fixtures["/api/market_stock"] = {"symbol": "005930", "info": {"name": "삼성전자"}, "candles": [[1, 1, 2, 1, 2, 3]], "last": 2, "currency": "KRW",
+                                    "book": {"asks": [{"price": "3", "volume": "1"}], "bids": []}, "trades": [], "warnings": [], "investor": []}
     fixtures["/api/me"] = {"user": "alice", "label": "관리자", "has_admin": True}
     belief = {"symbol": "AAPL", "model_family": "claude", "p_up": 0.6, "expected_return_bps": 30, "return_std_bps": 100,
               "epistemic_uncertainty": 0.2, "falsification_trigger": "200일선 이탈"}
     fixtures["/api/telemetry"]["anip"] = {"symbols": {"AAPL": {"beliefs": [belief], "stress": [{"penalties": {"liquidity_cliff": 0.4}, "veto_request": True}],
         "fused": {"p_up": 0.6, "expected_return_bps": 30, "jsd": 0.1, "size_multiplier": 0.8, "family_p_up": {"claude": 0.6, "gemini": 0.55}}, "stress_multiplier": 0.9, "kelly": 0.04}}}
     fixtures["/api/watchdog"] = {"alerts": [{"ts": "2026-12-17T10:00:00", "symbol": "AAPL", "kind": "STOP", "reason": "손절 근접", "rule": "r", "action": "a"}]}
-    fixtures["/api/co_dev"] = {"running": False, "backlog": [{"id": "B1", "title": "과제", "priority": 1, "status": "done"}], "progress": {"done": 1, "total": 1},
-        "recent_cycles": [{"id": "c1", "task_id": "B1", "title": "t", "status": "ok", "debate": [{"who": "gemini", "verdict": "OK", "text": "좋음"}], "gate": {"tests": True}}]}
     script = tmp_path / "bundle.js"
     tree = json.dumps(Tree(HTML).root, ensure_ascii=False)
     script.write_text(f"const TREE = {tree};\nconst FIXTURES = {json.dumps(fixtures, ensure_ascii=False)};\n{FAKE_DOM}\n{bundle()}\n{DRIVER}", encoding="utf-8")
@@ -300,10 +344,37 @@ def test_every_screen_renders_with_server_payloads(srv, tmp_path):
     assert out["errors"] == []
     seen = out["seen"]
     assert "AAPL" in seen["telemetry"] and "LONG" in seen["telemetry"] and "200일선 이탈" in seen["telemetry"]
-    assert "손절 근접" in seen["tradeLayout"] and "과제" in seen["system"] and "MGC" in seen["paneFut"]
-    assert seen["org"] and seen["liveStartDisabled"] is True and out["sse"] == "/api/stream?view=live"
+    assert "손절 근접" in seen["tradeLayout"] and "MGC" in seen["paneFut"]
+    assert seen["liveAnalysisDisabled"] == [True] * 7
+    assert "산하 " in seen["org"] and seen["liveStartDisabled"] is True and out["sse"] == "/api/stream?view=live"
     assert {"/api/chart", "/api/book", "/api/alpha_dsl", "/api/reports", "/api/performance"} <= {c[0].split("?")[0] for c in out["calls"]}
+    assert seen["tabSwitch"] is True and "삼성전자" in seen["homeView"] and "Nasdaq" not in seen["homeView"]
+    assert seen["settingsOpen"] and seen["settingsClosed"] and all(seen["cats"]) and "운용 제어" in seen["settings"]
+    assert seen["orgInModal"] and seen["sessionDisabled"] is True
+    assert "06 " in seen["roster"] and "25 " in seen["roster"] and "Antigravity" in seen["roster"] and "Codex" in seen["roster"]
+    assert ("26명" in seen["deploy"] or "가동 중" in seen["deploy"]) and "18 검증" in seen["deploy"]
+    assert "VETO" in seen["floor"] or "승인" in seen["floor"] or "아직 토론 기록" in seen["floor"]
+    assert "AAPL" in seen["strip"] and "Claude" in seen["strip"]
+    assert seen["work"] == [True, False]
+    assert seen["cards"] >= 26 and seen["pcModal"]
+    assert seen["sys"] and seen["pc"] and seen["perf"] and seen["routing"]
+    assert seen["light"] == "light" and seen["system"] == [True, "system"]
 
+def test_v12_topbar_bento_and_tokens():
+    root = Path(__file__).resolve().parents[1] / "dashboard"
+    html = (root / "index.html").read_text(encoding="utf-8")
+    header = html[html.index("<header"):html.index("</header>")]
+    assert re.findall(r'id="(\w+)"', header) == ["pageHome", "pageTrade", "navTradeBadge", "pageMarket", "navMarketBadge", "pageTelemetry", "navTelemetryBadge", "pageResearch", "navResearchBadge",
+                                                   "drawerSettings", "settingsDot", "bookPill", "bookText", "haltPill", "sseDot", "sseText", "drawerPalette"]
+    assert not any(i in html for i in ('id="settingsBtn"', 'id="extAi"', 'id="barState"', 'id="teleGrid"'))
+    for box in ("beliefStream", "aiUsage", "routingBox", "perfBoxMesh", "pcBox", "regimeBox", "rmtBox",
+                "calib", "gateBox", "mixBox", "cmeBox"):
+        assert f'id="{box}"' in html
+    tokens = (root / "css/tokens.css").read_text(encoding="utf-8")
+    assert '[data-theme="light"]' in tokens and "prefers-color-scheme: light" in tokens
+    assert "--bg:#101013" in tokens and "--bg:#f5f5f7" in tokens
+    assert "--acc:#f2f2f2" in tokens and "--acc:#1d1d1d" in tokens  # 무채색 액센트
+    assert "repeat(6,minmax(0,1fr))" in (root / "css/layout.css").read_text(encoding="utf-8")
 
 def test_every_dashboard_asset_is_served():
     """화면이 참조하는 css/js 가 서버 허용 목록에 없으면 404 로 화면이 뜨지 않는다."""
@@ -313,3 +384,10 @@ def test_every_dashboard_asset_is_served():
              if p.suffix in (".css", ".js") and "vendor" not in p.parts]
     assert [f for f in files if "/" + f not in dashboard.STATIC_FILES] == []
     assert all((root / f).is_file() for f, _ in dashboard.STATIC_FILES.values())
+
+
+def test_v12_review_labels():
+    js = ROOT / "dashboard" / "js"
+    assert "모의 장부 기준" in (js / "ui.js").read_text(encoding="utf-8")
+    mesh = (js / "views" / "mesh.js").read_text(encoding="utf-8")
+    assert "kst(w.resets)" in mesh and "통과(누적)" in mesh

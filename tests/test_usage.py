@@ -32,7 +32,7 @@ def test_pause_rule():
     assert usage.parse_line("not json") is None and usage.remaining_text(2 * 3600 + 5 * 60) == "2시간 5분"
 
 
-def test_winddown_sells_only_lossless_short_positions(tmp_path, monkeypatch):
+def test_winddown_only_applies_stops(tmp_path, monkeypatch):
     import contextlib
     import winddown
     state = {"cash_usd": 0, "last_prices": {}, "positions": {
@@ -50,11 +50,11 @@ def test_winddown_sells_only_lossless_short_positions(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "notify", sent.append)
     monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
     monkeypatch.setattr(session.log_step, "say", lambda *a, **k: None)
-    session.write(active=True, mode="beast", start_equity=0)
+    session.write(active=True, start_equity=0)
     hit = {"window": "five_hour", "utilization": 0.98, "resetsAt": NOW + 3600, "wait": 3600}
-    assert session.wind_down(hit, NOW, script=lambda *a, **k: ran.append(a), client=object()) is True
-    assert set(state["positions"]) == {"LOSE", "SWING", "LONG"}                  # 손해 없는 단타만 팔렸다
-    assert ran == [("send_telegram.py", "--journal-only")]
+    assert session.wind_down(hit, NOW, script=lambda *a, **k: ran.append(a), client=object()) is False
+    assert set(state["positions"]) == {"WIN", "LOSE", "SWING", "LONG"}           # 손절 외에는 팔지 않는다
+    assert ran == []
     assert "3% 미만" in sent[0] and "분석만" in sent[0] and "추가 결제는 하지 않았습니다" in sent[0]
     buy = {"ticker": "X", "side": "BUY", "limit_price": 1, "conviction": 10}
     assert "토큰" in session.guard([buy], state)[0]
@@ -103,3 +103,44 @@ def test_rounds_load_only_needed_tools():
     cmd = web_control.claude_command("claude", "/round 1")
     assert cmd[cmd.index("--tools") + 1] == "Read,Write,Bash,Agent" and "--strict-mcp-config" in cmd
     assert "--tools" not in web_control.claude_command("claude", "/mode")
+
+
+def _snap_env(tmp_path, monkeypatch, five=0.0, week=0.0, status="allowed"):
+    monkeypatch.setattr(usage, "DATA", tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    import gemini_client
+    monkeypatch.setattr(gemini_client.common, "load_env", lambda *a, **k: None)
+    usage.save_json(usage.cache(), {"ts": NOW, "windows": {
+        "five_hour": {"utilization": five, "resetsAt": NOW + 100, "status": status},
+        "seven_day": {"utilization": week, "resetsAt": NOW + 500, "status": "allowed"}}})
+
+
+def test_quota_snapshot_claude_boundaries(tmp_path, monkeypatch):
+    _snap_env(tmp_path, monkeypatch, five=0.84)
+    assert usage.quota_snapshot(NOW)["ok"] is True
+    _snap_env(tmp_path, monkeypatch, five=0.85)
+    s = usage.quota_snapshot(NOW)
+    assert s["claude"]["status"] == "low" and s["claude"]["reset_at"] == NOW + 100 and not s["ok"]
+    _snap_env(tmp_path, monkeypatch, week=0.97)
+    s = usage.quota_snapshot(NOW)
+    assert s["claude"]["status"] == "exhausted" and s["claude"]["reset_at"] == NOW + 500
+    _snap_env(tmp_path, monkeypatch, five=0.1, status="rejected")
+    assert usage.quota_snapshot(NOW)["claude"]["status"] == "exhausted"
+
+
+def test_quota_snapshot_gemini(tmp_path, monkeypatch):
+    _snap_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("GEMINI_DAILY_CALL_LIMIT", "10")
+    for _ in range(8):
+        usage.note_gemini_call(NOW)
+    assert usage.quota_snapshot(NOW)["gemini"]["status"] == "ok"
+    usage.note_gemini_call(NOW)
+    g = usage.quota_snapshot(NOW)["gemini"]
+    assert g["status"] == "low" and g["reset_kst"].endswith("00:00")
+    usage.record_call("gemini", "m", False, "quota", now=NOW)
+    g = usage.quota_snapshot(NOW)["gemini"]
+    assert g["status"] == "exhausted" and g["cooldown_until"] == NOW + 3600
+    monkeypatch.delenv("GEMINI_API_KEY")
+    monkeypatch.setattr("gemini_client.api_key", lambda: None)
+    g = usage.quota_snapshot(NOW)["gemini"]
+    assert g["status"] == "exhausted" and g["reset_at"] is None

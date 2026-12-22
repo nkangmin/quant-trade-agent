@@ -87,10 +87,23 @@ def test_rehearsal_and_pod_commands(monkeypatch, tmp_path):
     assert calls[0][0] == "rehearsal" and calls[0][1][-2:] == ["scripts/doctor_v3.py", "rehearsal"]
     assert "--live-llm" not in calls[0][1]
     set_calls = []
-    monkeypatch.setattr(wc, "_alive", lambda: True)          # 새로고침 생략
+    monkeypatch.setattr(wc, "_alive", lambda: False)
     monkeypatch.setattr(wc.modes, "set_pod", lambda p: set_calls.append(p) or p)
     monkeypatch.setattr(wc.modes, "write_brief", lambda m: None)
+    ran = []
+    monkeypatch.setattr(wc, "_py", lambda *a, **k: ran.append([a[0].rsplit("/", 1)[-1], *a[1:]]) or "")
     assert "방어" in wc.run("pod", {"pod": "5"}, "u") and set_calls == ["shield"]
+    assert ran == [["pod_engines.py", "scan"], ["engine.py", "plan"]]       # 엔진은 바로 새 pod 로
+    calls.clear()
+    monkeypatch.setattr(wc, "_alive", lambda: False)
+    wc.run("pod", {"pod": "5"}, "u")
+    runner = calls[0][1][-1]
+    assert calls[0][0] == "refresh" and runner.index("pod_engines.py scan") < runner.index("engine.py plan")
+
+    def boom(*a, **k):
+        raise wc.Refused("x")
+    monkeypatch.setattr(wc, "_py", boom)
+    assert "갱신에 실패" in wc.run("pod", {"pod": "5"}, "u")
     with pytest.raises(wc.Refused):
         wc.run("pod", {"pod": "nope"}, "u")
     (tmp_path / "session.json").write_text(json.dumps({"active": True}))
@@ -113,21 +126,37 @@ def test_alpha_lab_not_run_and_ran(tmp_path):
     assert r["cpcv_sharpe"] == 0.3 and a["rows"][1]["note"] == "자료 없음"
 
 
-def test_pod_selector_is_primary_and_mode_is_tucked_away():
+def test_pod_selector_is_primary_and_mode_selector_is_gone():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    assert html.index('id="podSel"') < html.index('<details class="mode-legacy">') < html.index('id="modeSel"')
+    assert 'id="modeSel"' not in html and 'mode-legacy' not in html
     assert 'id="modeSum"' in html
 
 
-def test_frontend_has_five_tabs_and_stays_safe():
+def test_frontend_has_four_workspaces_and_stays_safe():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
-    for label in ("운용 데스크", "인지 메시", "알파 랩", "기관 보고서", "시스템·진단", "AI 인지 스트림"):
+    for label in ("운용 데스크", "AI 메시", "리서치·보고서", "알파 랩", "제어 및 진단 센터", "AI 인지 스트림"):
         assert label in html
     for i in ("feed", "tabTrade", "tabDev", "podSel", "podAlloc", "beliefStream", "alphaLab", "repList", "repView",
-              "docRows", "sysPods", "rehearsalBtn", "pageReports", "pageSystem", "reports", "system"):
+              "docRows", "sysPods", "rehearsalBtn", "pageReports", "settingsDlg", "reports"):
         assert f'id="{i}"' in html, i
         assert f'$("{i}")' in js or f'"{i}"' in js, i
     assert 'setAttribute("sandbox", "")' in js and "/api/report_preview" in js
     for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "allow-scripts", "allow-same-origin"):
         assert bad not in js
+
+
+@pytest.mark.parametrize("replay,busy", [(True, False), (False, True)])
+def test_pod_change_refused_during_replay_or_other_job(monkeypatch, tmp_path, replay, busy):
+    for k in ("JOB_FILE", "JOB_LOG", "ACTION_LOG"):
+        monkeypatch.setattr(wc, k, tmp_path / k)
+    monkeypatch.setattr(wc, "DATA", tmp_path)
+    if replay:
+        (tmp_path / "replay_active.json").write_text("{}")
+    monkeypatch.setattr(wc, "_alive", lambda: busy)
+    for name in ("set_pod", "write_brief"):
+        monkeypatch.setattr(wc.modes, name, lambda *a: pytest.fail("pod 가 바뀜"))
+    monkeypatch.setattr(wc, "_py", lambda *a, **k: pytest.fail("엔진 실행됨"))
+    monkeypatch.setattr(wc, "_spawn", lambda *a, **k: pytest.fail("작업 실행됨"))
+    with pytest.raises(wc.Refused):
+        wc.run("pod", {"pod": "5"}, "u")

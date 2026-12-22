@@ -23,11 +23,18 @@
       "Bash(python scripts/wait_for_trigger.py*)",
       "Bash(python scripts/positions_review.py*)",
       "Bash(python scripts/modes.py*)",
+      "Bash(python scripts/gemini_role.py*)",
+      "Bash(.venv/bin/python scripts/gemini_role.py*)",
       "Bash(python scripts/services.py*)",
       "Bash(python scripts/ta_engine.py*)",
       "Bash(python -c \"open('data/stop.flag'*)",
       "Write(data/*.md)",
-      "Bash(python scripts/arm_live.py --disarm*)"
+      "Bash(python scripts/arm_live.py --disarm*)",
+      "Bash(.venv/bin/python scripts/log_step.py*)",
+      "Bash(python scripts/cognitive_round.py*)",
+      "Bash(python scripts/institutional_report.py*)",
+      "Bash(python scripts/calibrate_outcomes.py*)",
+      "Bash(python scripts/telemetry.py*)"
     ],
     "deny": [
       "Read(.env)",

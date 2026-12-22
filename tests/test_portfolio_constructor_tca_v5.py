@@ -126,7 +126,7 @@ def run_paper(tmp_path, orders):
     return out, json.loads(state.read_text())
 
 
-ORDER = {"ticker": "NVDA", "side": "BUY", "qty": 10, "limit_price": 102.0, "stop_loss": 95.0, "target": 120.0,
+ORDER = {"ticker": "NVDA", "side": "BUY", "qty": 10, "limit_price": 102.0, "stop_loss": 98.0, "target": 110.0,
          "decision_price": 100.0}
 
 

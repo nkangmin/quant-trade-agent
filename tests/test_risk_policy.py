@@ -62,7 +62,7 @@ def test_circuit_breaker_and_profit_floor(tmp_path, monkeypatch):
     assert rp.CIRCUIT_BREAKER == 0.025
     assert session.portfolio_exit(pos, -0.026, False).startswith("손실 차단기")
     assert session.portfolio_exit(pos, -0.01, False) is None
-    assert session.portfolio_exit({"mode": "beast"}, 0.035, True) == "목표 수익 보전"
+    assert session.portfolio_exit({"mode": "beast"}, 0.035, True) is None
     assert session.portfolio_exit(pos, 0.035, True) is None and session.portfolio_exit(pos, None, True) is None
 
     box = {"cash_usd": 0, "positions": {"A": {"qty": 10, "avg_price": 100, "stop_loss": 80, "mode": "scalp"}}, "last_prices": {}, "trades_today": []}
@@ -84,7 +84,7 @@ def test_playbook_states_the_goal_first():
 
 def test_report_addresses_master_and_checks_goal():
     text = letter.build(state(), {}, {"mode": "scalp", "start_equity": 10_000}, [], "")
-    assert "주인님" in text and "고객" not in text and "보고드립니다" in text and "손실 한도 -3%      준수" in text
+    assert "주인님" in text and "고객" not in text and "보고드립니다" in text and "손실 한도 -3.0%      준수" in text
     lost = letter.build(state(cash_usd=9600), {}, {"mode": "scalp", "start_equity": 10_000}, [], "")
     assert "초과" in lost
 

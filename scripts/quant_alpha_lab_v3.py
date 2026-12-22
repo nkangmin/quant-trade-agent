@@ -74,7 +74,8 @@ LIMITATIONS = [
     "선물 비용 편도 2bp·증거금(futures_risk.CONTRACTS)은 가정값이며 시장충격·호가·증거금 변동은 반영하지 않았다",
     "손실예산·증거금 제약은 주 1회 목표 비중에만 적용했다(주중 표류 미통제)",
     "H0015 는 슬리브 간 비중을 매일 고정한다고 근사(재조정 회전율 |Δw| x 편도 0.15% 만 반영)",
-    "nyse_daily 목록에 ETF 가 섞여 있으면 걸러내지 못할 수 있다(알려진 ETF 이름만 제외)",
+    "H0012 유니버스는 '지금의' S&P 500·NYSE 목록이다: 과거에 없던 편입 정보를 쓰는 생존·편입 편향(모멘텀 롱 레그에 유리)",
+    "daily 일봉 일부는 2026-11 에 끝난다(갱신 시점 차이). 끝난 종목은 이후 재조정에서 빠지고 남은 보유분 수익은 0 으로 처리된다",
     "사전 모수(252일·63일·10%·15% 등)를 정하는 동안 같은 시장 데이터를 본 적이 있다",
 ]
 
@@ -137,11 +138,46 @@ def default_loader():
         return None, f"cross_asset_data 불러오기 실패: {type(e).__name__}"
     if not callable(getattr(cxd, "load", None)):
         return None, "cross_asset_data.load 없음"
-    return cxd.load, ""
+    def load(name, kind):
+        if kind != "daily":
+            return cxd.load(name, kind)
+        import market_data as md
+        return md.read(name, ROOT / "market_data" / "daily")
+
+    return load, ""
+
+
+def canonical(symbol) -> str:
+    """점 표기와 대시 표기를 하나로(BRK.B → BRK-B)."""
+    return str(symbol).strip().upper().replace(".", "-")
+
+
+def known_etfs() -> set:
+    """지수·섹터·프록시 ETF 와 symbols.csv 의 ETF 표시 종목."""
+    out = set(ETF_CROSS) | set(SECTORS) | set(SAFE) | set(ETF_PROXY.values())
+    try:
+        import cross_asset_data as cxd
+        out |= set(cxd.ETFS)
+    except (ImportError, AttributeError):
+        pass
+    try:
+        t = pd.read_csv(ROOT / "market_data" / "symbols.csv", usecols=["symbol", "etf"], dtype=str)
+        out |= {canonical(x) for x in t.loc[t["etf"] == "True", "symbol"].dropna()}
+    except (OSError, ValueError):
+        pass
+    return out
 
 
 def default_lister(kind: str) -> list:
-    """kind 폴더의 이름 목록. cross_asset_data.list_names 가 있으면 쓰고, 없으면 market_data/<kind>/*.csv.gz 파일명."""
+    """kind 폴더의 이름 목록. cross_asset_data.list_names 가 있으면 쓰고, 없으면 market_data/<kind>/*.csv.gz 파일명.
+    daily 폴더는 전 상장 파일(워런트·유닛 포함)이 섞여 있어 sp500.csv 구성 종목만 낸다."""
+    if kind == "daily":
+        try:
+            want = {canonical(x) for x in pd.read_csv(ROOT / "market_data" / "sp500.csv")["Symbol"].dropna()}
+        except (OSError, ValueError, KeyError):
+            return []
+        have = {canonical(p.name[: -len("_.csv.gz")]) for p in (ROOT / "market_data" / "daily").glob("*_.csv.gz")}
+        return sorted(want & have)
     try:
         import cross_asset_data as cxd
         fn = getattr(cxd, "list_names", None)
@@ -500,11 +536,17 @@ def cn_signal(X, O, H, L, V, n_top: int = 60) -> np.ndarray:
     return np.hstack([W, e[:, None]])
 
 
+def load_equity(name: str, loader):
+    """nyse_daily 와 daily 중 마지막 날짜가 더 늦은(같으면 더 긴) 일봉. 둘 다 없으면 None."""
+    got = [d for d in (load_frame(name, (k,), loader)[0] for k in ("nyse_daily", "daily")) if d is not None and d["close"].notna().any()]
+    return max(got, key=lambda d: (d["close"].last_valid_index(), len(d)), default=None)
+
+
 def load_equity_panel(names, cal, loader, top: int, min_names: int = 50, log=print):
-    """(P|None, 사유). nyse_daily 종가·거래대금 → 인과 유동성 후보(21일마다 상위 max(top,100))만 OHLCV 를 다시 읽는다."""
+    """(P|None, 사유). nyse_daily+daily 종가·거래대금 → 인과 유동성 후보(21일마다 상위 max(top,100))만 OHLCV 를 다시 읽는다."""
     closes, dvols = {}, {}
     for n in names:
-        df, _ = load_frame(n, ("nyse_daily",), loader)
+        df = load_equity(n, loader)
         if df is None or "volume" not in df.columns or df["close"].notna().sum() < WINDOW + 60:
             continue
         c = aligned_close(df, cal)
@@ -525,7 +567,7 @@ def load_equity_panel(names, cal, loader, top: int, min_names: int = 50, log=pri
     syms = [close.columns[j] for j in cand]
     frames = {k: {} for k in ("open", "high", "low", "volume")}
     for s in syms:
-        df, _ = load_frame(s, ("nyse_daily",), loader)
+        df = load_equity(s, loader)
         for k in frames:
             frames[k][s] = df[k].reindex(cal) if (df is not None and k in df.columns) else pd.Series(np.nan, index=cal)
     P = {"close": close[syms], "dvol": dvol[syms]}
@@ -694,7 +736,7 @@ def skipped(label: str, hid: str, reason: str) -> dict:
             "skipped": True, "reason": str(reason)[:400], "gauntlet": None, "holdout_reused": True}
 
 
-def run_hypothesis(label: str, hid: str, b: dict, ctx: dict, record: bool, hdir: Path, log=print) -> dict:
+def run_hypothesis(label: str, hid: str, b: dict, ctx: dict, record: bool, hdir: Path, log=print, rerun: bool = False) -> dict:
     """등록(명세) → 룩어헤드 → gauntlet(봉인 홀드아웃 1회, 재사용 표시) → 서술."""
     import alpha_factory as af
     T = ctx["T"]
@@ -706,19 +748,30 @@ def run_hypothesis(label: str, hid: str, b: dict, ctx: dict, record: bool, hdir:
     names = list(variants)
     if primary not in names or len(names) < 2:
         return skipped(label, hid, f"주 변종 또는 비교 변종 없음({names})")
-    ev = slice(start, T)
+    g = vl.HoldoutGuard(n_ev, HOLDOUT_FRAC, Path(hdir) / f"holdout_{hid}.json")
+    n_dev = len(g.dev_idx)
+    # 재실행은 홀드아웃 미열람: gauntlet 뿐 아니라 모든 통계를 개발구간(dev_idx)만으로 계산한다
+    ev = slice(start, start + n_dev if rerun else T)
     edates = ctx["cal"][ev]
     netm = np.column_stack([vnet(variants[n])[ev] for n in names])
     pi = names.index(primary)
     vp = variants[primary]
     gp, cp_ = np.asarray(vp["gross"])[ev], np.asarray(vp["cost"])[ev]
     spy, qqq, rf = ctx["spy_r"][ev], ctx["qqq_r"][ev], ctx["rf"][ev]
-    g = vl.HoldoutGuard(n_ev, HOLDOUT_FRAC, Path(hdir) / f"holdout_{hid}.json")
-    n_dev = len(g.dev_idx)
-    h = af.get(hid) if record else None
+    h = af.get(hid) if (record and not rerun) else None
     look = af.lookahead_test(b["signal_fn"], b["look_x"], h if (h and h.get("status") == "specified") else None)
     reused = False
-    if (not record and look["ok"]) or (h and h.get("status") == "lookahead_tested"):
+    if rerun:
+        # 입력 자료를 고친 재실행: 변종 수를 누적 장부에 더한 뒤 판정한다. 봉인 홀드아웃은 다시 열지 않는다(미실시=실패).
+        import experiments
+        if look["ok"]:
+            experiments.log(f"alpha_lab_v3_rerun:{hid}", len(names), [], f"{label} 입력 자료 수정 재실행(홀드아웃 미열람)")
+            res = vl.gauntlet(netm[:, pi], cp_ / 1e-4, netm, cost_bps=1.0, n_boot=300, block=10, seed=0, gross_returns=gp,
+                              benchmark_returns={"SPY": spy, "QQQ": qqq} if kind in ("directional", "mixed") else None,
+                              risk_free_returns=rf)
+        else:
+            res = {"checks": {}, "passed": False, "reasons": [f"룩어헤드 기각: {look}"], "n_trials": None}
+    elif (not record and look["ok"]) or (h and h.get("status") == "lookahead_tested"):
         bench = {"SPY": spy, "QQQ": qqq} if kind in ("directional", "mixed") else None
         kw = dict(cost_bps=1.0, guard=g, n_boot=300, block=10, seed=0, gross_returns=gp,
                   benchmark_returns=bench, risk_free_returns=rf)
@@ -741,7 +794,7 @@ def run_hypothesis(label: str, hid: str, b: dict, ctx: dict, record: bool, hdir:
         hold = {"primary_net_1x": perf(net[idx]), "primary_net_2x": perf((gp - 2.0 * cp_)[idx]),
                 "SPY": perf(spy[idx]), "QQQ": perf(qqq[idx]), "TBILL": perf(rf[idx]), "note": HOLDOUT_NOTE}
     row = {"net_1x": perf(net), "gross": perf(gp), "cost_matrix": {str(m): perf(gp - m * cp_) for m in COST_MULTS},
-           "annual_turnover": float(np.asarray(vp["turn"])[ev].sum() / (n_ev / 252.0)),
+           "annual_turnover": float(np.asarray(vp["turn"])[ev].sum() / (len(edates) / 252.0)),
            "avg_short": float(np.asarray(vp["short"])[ev].mean()), "avg_gross_exposure": float(np.asarray(vp["gexp"])[ev].mean()),
            "yearly_net_1x": qre.yearly_returns(net, edates), "SPY": perf(spy), "QQQ": perf(qqq), "TBILL": perf(rf),
            "dev_net_1x": perf(net[:n_dev]), "excess_vs_TBILL_daily_mean_ci95": ci_mean(net - rf),
@@ -754,7 +807,7 @@ def run_hypothesis(label: str, hid: str, b: dict, ctx: dict, record: bool, hdir:
     cp = vl.cpcv_paths_oos_sharpe(net[:n_dev] - rf[:n_dev], 10, 2, purge=5, embargo=5)
     out = {"label": label, "hid": hid, "name": HYPS[label]["name"], "statement": HYPS[label]["statement"], "kind": kind,
            "skipped": False, "primary": primary, "variants": names,
-           "eval_start": str(edates[0].date()), "eval_end": str(edates[-1].date()), "n_eval_days": n_ev, "n_dev_days": n_dev,
+           "eval_start": str(edates[0].date()), "eval_end": str(edates[-1].date()), "n_eval_days": len(edates), "n_dev_days": n_dev,
            "lookahead": look, "primary_stats": row,
            "dev_variants_net_1x": {n: perf(netm[:n_dev, k]) for k, n in enumerate(names)},
            "cpcv_excess_tbill": {"n_paths": cp["n_paths"], "path_sharpe_mean": float(np.mean(cp["path_sharpe"])),
@@ -763,6 +816,7 @@ def run_hypothesis(label: str, hid: str, b: dict, ctx: dict, record: bool, hdir:
            "gauntlet": {"passed": bool(res["passed"]), "reasons": res["reasons"], "checks": res.get("checks", {}),
                         "n_trials": res.get("n_trials"), "cost_basis": res.get("cost_basis"), "sharpe_basis": res.get("sharpe_basis"),
                         "reused_previous": reused},
+           "rerun": rerun, "stats_window": "dev" if rerun else "full",
            "holdout_reused": True, "holdout_note": HOLDOUT_NOTE, "holdout_descriptive": hold, "info": b.get("info", {})}
     log(f"{label}({hid}) {HYPS[label]['name']} passed={res['passed']} {res['reasons']}")
     return out
@@ -827,7 +881,8 @@ def build_h0011(ctx):
 
 
 def build_h0012(ctx):
-    names = [n for n in ctx["lister"]("nyse_daily") if n not in set(ETF_CROSS) | set(SECTORS) | set(SAFE) | set(ETF_PROXY.values())]
+    etfs = known_etfs()
+    names = sorted({canonical(n) for k in ("nyse_daily", "daily") for n in ctx["lister"](k)} - etfs)
     if len(names) < ctx["min_names"]:
         return f"nyse_daily 목록 부족({len(names)})"
     P, why = load_equity_panel(names, ctx["cal"], ctx["loader"], ctx["top"], ctx["min_names"], ctx["log"])
@@ -856,7 +911,7 @@ def build_h0012(ctx):
     look_x = np.column_stack([C[sl, :k], ctx["spy_close"][sl]])
     return {"variants": V, "primary": "cn_vm_monthly", "start": max(st, ctx["min_start"]),
             "signal_fn": lambda X: cn_signal(X, O, Hh, L, Vv, n_top=min(60, k)), "look_x": look_x,
-            "info": {"n_candidates": M, "universe_top": top, "survivorship": "현재 상장 종목만(nyse_daily)",
+            "info": {"n_candidates": M, "universe_top": top, "survivorship": "현재 S&P 500 구성 종목(daily)+현재 상장 NYSE 목록(nyse_daily): 편입 시점 편향 포함",
                      "note": "H0006 홀드아웃 결과를 본 뒤 재설계 → 같은 구간은 표본 외 아님. 숏 대차 50bp(SPY 헤지 포함)",
                      "lookahead_panel": f"후보 앞 {k}종목·최근 800일"}}
 
@@ -988,8 +1043,12 @@ def _write(out: Path, res: dict) -> dict:
 
 
 def evaluate(out: Path, record: bool, holdout_dir: Path, loader=None, lister=None, top: int = 500, contract_specs=None,
-             min_names: int = 50, log=print) -> dict:
+             min_names: int = 50, log=print, rerun=()) -> dict:
+    """rerun 에 적은 가설만 다시 판정하고 나머지는 out 의 기존 결과를 유지한다(같은 입력을 중복 시행하지 않는다)."""
     t0 = time.time()
+    if rerun and "H0015" not in rerun:      # H0015 는 H0010~H0014 의 앙상블: 구성이 바뀌면 이전 판정을 재사용할 수 없다
+        rerun = (*rerun, "H0015")
+    prev = json.loads(Path(out).read_text(encoding="utf-8")) if rerun else None
     ids = register_all(record, log)
     results = {}
     base = {"schema_version": SCHEMA_VERSION, "ts": datetime.now().isoformat(timespec="seconds"),
@@ -1071,12 +1130,16 @@ def evaluate(out: Path, record: bool, holdout_dir: Path, loader=None, lister=Non
                 results[label] = skipped(label, ids[label], b)
                 log(f"{label} 건너뜀: {b}")
                 continue
-            r = run_hypothesis(label, ids[label], b, ctx, record, hd, log)
+            if rerun and label not in rerun:        # 입력이 같은 가설: 기존 판정 유지, H0015 용 슬리브만 만든다
+                results[label] = prev["hypotheses"][label]
+                comps[label] = {"v": b["variants"][b["primary"]], "start": int(b["start"])}
+                continue
+            r = run_hypothesis(label, ids[label], b, ctx, record, hd, log, label in rerun)
             if not r.get("skipped"):
                 comps[label] = {"v": b["variants"][b["primary"]], "start": int(b["start"])}
                 pn = b.get("proxy_name")
                 if pn:
-                    ev = slice(int(b["start"]), T)
+                    ev = slice(int(b["start"]), int(b["start"]) + r["n_eval_days"])
                     dif = vnet(b["variants"][b["primary"]])[ev] - vnet(b["variants"][pn])[ev]
                     r["futures_minus_etf_proxy_net_1x"] = {"stats": perf(dif), "daily_mean_ci95": ci_mean(dif)}
             results[label] = r
@@ -1087,7 +1150,7 @@ def evaluate(out: Path, record: bool, holdout_dir: Path, loader=None, lister=Non
     try:
         b = build_h0015(ctx, comps)
         results["H0015"] = (skipped("H0015", ids["H0015"], b) if isinstance(b, str)
-                            else run_hypothesis("H0015", ids["H0015"], b, ctx, record, hd, log))
+                            else run_hypothesis("H0015", ids["H0015"], b, ctx, record, hd, log, "H0015" in rerun))
     except Exception as e:          # noqa: BLE001
         results["H0015"] = skipped("H0015", ids["H0015"], f"실행 오류: {type(e).__name__}: {e}")
     return finish(cfg)
@@ -1098,6 +1161,7 @@ def main(argv=None):
     ap.add_argument("--top", type=int, default=500)
     ap.add_argument("--out", default=None)
     ap.add_argument("--no-record", action="store_true", help="장부 기록 없이 시험(홀드아웃 로그·결과는 임시 폴더)")
+    ap.add_argument("--rerun", default="", help="입력 자료가 바뀐 가설만 재판정(예: H0012,H0015). 시행 수는 누적하고 홀드아웃은 다시 열지 않는다")
     a = ap.parse_args(argv)
     record = not a.no_record
     hd = ROOT / "data" / "research"
@@ -1106,7 +1170,10 @@ def main(argv=None):
         hd = Path(tempfile.mkdtemp(prefix="holdout_dry_v3_"))
         if not a.out:
             out = hd / "alpha_lab_v3_dry.json"
-    res = evaluate(out, record, hd, top=a.top)
+    rerun = tuple(x for x in a.rerun.split(",") if x)
+    if rerun and (not record or set(rerun) - set(HYPS)):
+        ap.error("--rerun 은 장부 기록 실행에서 H0010~H0015 만 받는다")
+    res = evaluate(out, record, hd, top=a.top, rerun=rerun)
     for k, h in res["hypotheses"].items():
         if h.get("skipped"):
             print(k, h.get("name"), "SKIP", h.get("reason"))

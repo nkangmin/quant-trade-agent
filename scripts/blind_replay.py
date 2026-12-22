@@ -6,7 +6,7 @@
 - 판단 시점마다 그때까지 끝난 봉만 잘라서 준다. 전일까지의 일봉만 지표에 쓴다.
 - 에이전트는 파일·도구가 없는 새 프로세스라 잘라 준 숫자 말고는 아무것도 볼 수 없다. 날짜도 알려주지 않는다.
 - 종목 선별·매수 신호·수량·손절·청산 규칙은 실행 전에 코드에 고정돼 있다. 체결은 판단 다음 봉 시가(미끄러짐·수수료 포함).
-2번(스윙) 안정 조건: 전일 종가가 50일선 위이고 60일 수익률이 QQQ 보다 강한 종목만.
+안정 조건: 전일 종가가 50일선 위이고 60일 수익률이 QQQ 보다 강한 종목만.
 1번(단타) 조건: 첫 15분 거래량 순, 15분 시가범위 돌파 또는 VWAP 눌림 후 회복, 지수(QQQ)가 VWAP 위.
 실제 장부와 매매일지는 건드리지 않는다.
 """
@@ -35,7 +35,7 @@ from common import DATA, save_json  # noqa: E402
 from safety import NYSE_EARLY_CLOSE  # noqa: E402
 
 CAPITAL = 1000.0
-MAX_WEIGHT = 0.15          # 스윙 모드의 종목 상한
+MAX_WEIGHT = 0.15          # 종목 상한
 RISK_PCT = 0.005           # 손절 때 자산의 0.5% 이내
 MIN_STOP, MAX_STOP, RR = 0.006, 0.05, 1.7
 MAX_ASKS, REVIEW_EVERY = 3, 6       # 매수 심사 최대 3번, 보유 점검 30분마다
@@ -91,16 +91,17 @@ def shortlist(intra: dict, daily: dict, day: str) -> tuple[list[dict], bool]:
     return sorted(pool, key=lambda r: -r["rvol15"])[:5], bool(stable)
 
 
-def ask(role: str, task: str, payload: dict, runner=subprocess.run, exe: str | None = None) -> dict:
+def ask(role: str, task: str, payload: dict, runner=subprocess.run, exe: str | None = None,
+        model: str = MODEL, timeout: float = 240) -> dict:
     """도구 없는 새 에이전트에게 잘라 낸 숫자만 보여주고 JSON 답을 받는다."""
     import web_control
     SANDBOX.mkdir(parents=True, exist_ok=True)
     prompt = (f"{task}\n자료는 지금 시점까지의 것만 있다. 미래는 모른다. 설명은 짧게 한국어로.\n"
               f"자료: {json.dumps(payload, ensure_ascii=False)}\n답은 JSON 객체 하나만.")
-    cmd = [exe or web_control.claude_binary(), "-p", prompt, "--model", MODEL, "--tools", "", "--strict-mcp-config",
+    cmd = [exe or web_control.claude_binary(), "-p", prompt, "--model", model, "--tools", "", "--strict-mcp-config",
            "--append-system-prompt", role]
     try:
-        r = runner(cmd, cwd=str(SANDBOX), env=web_control.claude_env(), capture_output=True, text=True, timeout=240,
+        r = runner(cmd, cwd=str(SANDBOX), env=web_control.claude_env(), capture_output=True, text=True, timeout=timeout,
                    stdin=subprocess.DEVNULL)
         m = re.search(r"\{.*\}", r.stdout or "", re.S)
         return json.loads(m.group(0)) if m else {}
@@ -274,6 +275,7 @@ class Screen:
     def __init__(self, day: str, daily: dict, delay: float = 0.0, sleep=time.sleep):
         self.day, self.daily, self.delay, self.sleep = day, daily, delay, sleep
         self.symbol, self.said, self.state, self.bought = None, 0, None, False
+        self.flag_extra: dict = {}
 
     def prepare(self) -> None:
         """대화방과 가상 장부를 비운다. 종목이 정해지기 전(회의 중)에 한 번 부른다."""
@@ -281,12 +283,13 @@ class Screen:
         import log_step
         import replay
         import run_state
-        run_state.start("replay", "beast", None, [], market_time=f"{self.day} 뉴욕 장 시작 전")
+        run_state.start("replay", modes.MODE, None, [], market_time=f"{self.day} 뉴욕 장 시작 전")
         replay.archive_live(DATA / "replay" / "live_before")
         replay.reset_sim(self.day, CAPITAL)
         self.state = common.default_state(CAPITAL)
         log_step.save_json(log_step.CHAT, [])
-        log_step.save_json(log_step.DEBATE, {})          # 진행 중 표시("생각하는 중")가 남지 않게 단계 기록을 비운다
+        with log_step.debate_lock(log_step.DEBATE):      # 진행 중 표시("생각하는 중")가 남지 않게 단계 기록을 비운다
+            log_step.save_json(log_step.DEBATE, {})
         save_json(DATA / "executions.json", {"executed": False, "results": []})
 
     def open(self, symbol: str) -> None:
@@ -314,7 +317,7 @@ class Screen:
                                                   "pages": {}, "cursor": {}})
         save_json(DATA / "toss" / f"{sym}.quote.json", {"price": {"last": last, "ts": f"{self.day}T{at}:00-05:00"}, "trades": []})
         save_json(replay.FLAG, {"cutoff_kst": f"{self.day} 연습", "ts": rows[-1][0], "ny_day": self.day, "symbol": sym,
-                                "sim_time": f"{self.day} (뉴욕 {at}) {sym}"})
+                                "sim_time": f"{self.day} (뉴욕 {at}) {sym}", **self.flag_extra})
         for line in log[self.said:]:
             _say(line)
         self.said = len(log)
@@ -328,10 +331,10 @@ class Screen:
         import common
         import replay
         order = {"ticker": self.symbol, "side": side, "qty": qty, "limit_price": px, "stop_loss": stop, "target": target, "reason": reason}
-        res = execute_order.paper_fill(self.state, order, "beast")
-        replay._journal_fill(self.state, order, res, datetime.fromtimestamp(ts, replay.KST), "beast")
+        res = execute_order.paper_fill(self.state, order, modes.MODE)
+        replay._journal_fill(self.state, order, res, datetime.fromtimestamp(ts, replay.KST), modes.MODE)
         done = json.loads((DATA / "executions.json").read_text()).get("results", [])
-        save_json(DATA / "executions.json", {"executed": True, "mode": "PAPER", "invest_mode": "beast",
+        save_json(DATA / "executions.json", {"executed": True, "mode": "PAPER", "invest_mode": modes.MODE,
                                              "results": done + [{"ticker": self.symbol, "side": side, "ts": ts, **res}]})
         common.save_state(self.state, replay.SIM)
 
@@ -387,7 +390,7 @@ def send(r: dict) -> str:
     head = ["[과거 시점 연습 매매 · 가상 자금]", f"무작위로 고른 {day} (뉴욕) · 종목 {r['symbol']} · 1번+2번 혼합"]
     if r.get("forced"):
         head.append("※ 심사에서는 사지 않기로 했으나, 매매 흐름을 보기 위한 연습 규칙으로 한 번 샀습니다.")
-    text = "\n".join(head) + "\n\n" + letter.build(state, {"regime": "재현", "vix": "-"}, {"mode": "beast", "start_equity": CAPITAL},
+    text = "\n".join(head) + "\n\n" + letter.build(state, {"regime": "재현", "vix": "-"}, {"mode": modes.MODE, "start_equity": CAPITAL},
                                                     trade_journal.load(day), "연습 매매라 교훈으로 저장하지 않습니다.",
                                                     now=datetime.strptime(day, "%Y-%m-%d"))
     n = st.send_telegram(text)
@@ -407,7 +410,7 @@ def main(argv=None) -> int:
     ap.add_argument("--saved", action="store_true", help="다시 매매하지 않고 저장된 결과를 올린다")
     a = ap.parse_args(argv)
     import market_feed
-    symbols = sorted({s for m in ("beast", "scalp") for s in modes.universe_for(m)
+    symbols = sorted({s for s in modes.universe_for()
                       if modes.is_risk_asset(s) and s not in modes.INDEX_ETFS and s not in modes.LEVERAGED and s != "QQQ"})
     if a.symbol:
         sym = a.symbol.upper()

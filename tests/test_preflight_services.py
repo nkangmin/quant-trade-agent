@@ -34,10 +34,9 @@ def test_preflight_reports_failures_and_blocks_on_halt(tmp_path, monkeypatch, ca
         return (name != "뉴스·커뮤니티"), "boom"
     rc = preflight.main(["--mode", "beast"], runner=runner)
     out = capsys.readouterr().out
-    assert rc == 3 and "야수" in out and "✗ 뉴스·커뮤니티 실패" in out and "긴급정지" in out
+    assert rc == 3 and "pod:" in out and "✗ 뉴스·커뮤니티 실패" in out and "긴급정지" in out
     assert "screener.py" in calls and "TOSS" not in out
-    rc = preflight.main(["--mode", "nonsense"], runner=runner)
-    assert rc == 2
+    assert preflight.main([], runner=runner) == 3
 
 
 def test_services_status_when_no_pid(tmp_path, monkeypatch):
@@ -61,13 +60,13 @@ def test_start_and_stop_send_one_honest_notice(monkeypatch):
     monkeypatch.setattr(common, "load_env", lambda *a: None)
     monkeypatch.setattr(safety, "notify", sent.append)
     services.main(["start"])
-    assert len(sent) == 2 and "명령어 모음입니다" in sent[1] and "일부가 실행되지 않았습니다: 뉴스 수집기" in sent[0] and "✅ 켜짐  텔레그램 리스너" in sent[0] and "손절 감시: 60초" in sent[0]
-    assert "맥북: http" in sent[0] and "다른 기기: https" in sent[0] and "이 맥" not in sent[0] and "밖에서" not in sent[0]
+    assert len(sent) == 2 and "텔레그램 지시 체계" in sent[1] and "일부 서비스가 실행되지 않았습니다: 뉴스 수집기" in sent[0] and "[가동] 텔레그램 리스너" in sent[0] and "손절 보호 [가동] 60초" in sent[0]
+    assert "이 맥북 · http" in sent[0] and "Tailscale · https" in sent[0] and all("주인님" in t for t in sent)
     alive["news_feed"] = True
     services.main(["stop"])
-    assert "계속 켜 둔 것: 텔레그램 리스너" in sent[2] and "손절 감시는 계속" in sent[2]
+    assert "유지 서비스: 텔레그램 리스너" in sent[2] and "손절 감시는 계속" in sent[2]
     services.main(["stop", "--all"])
-    assert "모두 껐습니다" in sent[3] and "응답하지 않고" in sent[3] and "손절 감시도 멈춥니다" in sent[3]
+    assert "모두 중지했습니다" in sent[3] and "응답하지 않으며" in sent[3] and "손절 감시도 멈춥니다" in sent[3]
     services.main(["stop", "--all"])
     services.main(["status"])
     assert len(sent) == 4                                   # 바뀐 것이 없으면 다시 보내지 않는다
@@ -75,5 +74,5 @@ def test_start_and_stop_send_one_honest_notice(monkeypatch):
 
 def test_help_lists_every_telegram_command():
     import telegram_session
-    for cmd in ("/start", "/1", "/2", "/3", "/stop", "/now", "/status", "/site", "/help", "/pause", "/resume", "/panic_sell"):
+    for cmd in ("/start", "/1", "/2", "/3", "/pod", "/stop", "/now", "/status", "/site", "/help", "/pause", "/resume", "/panic_sell"):
         assert cmd in telegram_session.HELP

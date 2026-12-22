@@ -14,6 +14,7 @@ from common import save_json
 AGENT_STATES = {"QUEUED", "RUNNING", "COMPLETED", "FAILED", "SKIPPED", "VETOED", "UNKNOWN"}
 LIVE = {"queued", "running", "waiting"}
 STALE_AFTER = 180        # 초. 살아 있는 실행은 이 시간 안에 한 번은 갱신한다 (재생은 봉마다 갱신)
+REPLAY_ABANDONED = 6 * 3600   # 실행 기록 없이 이만큼 갱신 없는 재현 표시는 버려진 것
 
 
 def _p(path: Path | None) -> Path:
@@ -129,3 +130,19 @@ def view(path: Path | None = None, now: float | None = None) -> dict:
     out["counts"] = {st: sum(1 for v in ag.values() if v.get("state") == st) for st in AGENT_STATES if any(v.get("state") == st for v in ag.values())}
     out["alive"] = out["status"] in LIVE
     return out
+
+
+def replay_running(data: Path, now: float | None = None) -> bool:
+    """과거 재현이 지금 화면 데이터를 쥐고 있는가. 끝났거나 버려진 재현의 표시 파일(replay_active.json)은 무시한다."""
+    try:
+        written = (data / "replay_active.json").stat().st_mtime
+    except OSError:
+        return False
+    now = now or _now()
+    s = view(data / "run_state.json", now)
+    if s.get("run_type") == "replay":
+        if s.get("alive"):
+            return True
+        if float(s.get("finished") or s.get("updated") or 0) >= written:
+            return False
+    return now - written < REPLAY_ABANDONED

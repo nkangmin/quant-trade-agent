@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from common import DATA, save_json  # noqa: E402
 CHAT = DATA / "chat_log.json"
 STAGE = DATA / "run_status.json"
 KEEP, MAXLEN = 400, 400
+EXTERNAL_IDS = ("GM-P", "GM-F", "AG-C", "AG-T", "CX-1", "CX-2")     # 시연(max_id>=25)에서만 발언
 
 
 def _load(path: Path) -> list:
@@ -34,9 +36,11 @@ def _load(path: Path) -> list:
         return []
 
 
-def say(agent: str, text: str, to: str | None = None, ch: str = "trade", path: Path | None = None) -> dict:
+def say(agent: str, text: str, to: str | None = None, ch: str = "trade", path: Path | None = None,
+        max_id: int = 20) -> dict:          # 21~25(감시·서류)는 시연처럼 명시할 때만
     agent = str(agent).zfill(2)
-    if not (agent.isdigit() and 0 <= int(agent) <= 20) or ch not in ("trade", "dev"):
+    ok = (agent.isdigit() and 0 <= int(agent) <= max_id) or (max_id >= 25 and agent in EXTERNAL_IDS)
+    if not ok or ch not in ("trade", "dev"):
         raise ValueError("agent 는 00~20, ch 는 trade/dev")
     p = path or CHAT
     rows = _load(p)
@@ -58,16 +62,30 @@ DEBATE = DATA / "debate_log.json"
 STEP_KEYS = {f"{i:02d}" for i in range(0, 21)}
 
 
+@contextmanager
+def debate_lock(path: Path):
+    """debate_log 를 읽고 고쳐 쓰는 동안 다른 프로세스가 끼어들지 못하게 한다(동시에 도는 역할·초기화)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "w") as lock:
+        try:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:       # Windows
+            pass
+        yield
+
+
 def new_cycle(data_source: str | None = None, path: Path | None = None) -> None:
     """오늘 투자 사이클의 단계 기록을 비운다(개발 점검 기록은 보존)."""
     p = path or DEBATE
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-        d = d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        d = {}
-    d["trade_mode"] = {"date": datetime.now().date().isoformat(), "data_source": data_source, "steps": {}}
-    save_json(p, d)
+    with debate_lock(p):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            d = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            d = {}
+        d["trade_mode"] = {"date": datetime.now().date().isoformat(), "data_source": data_source, "steps": {}}
+        save_json(p, d)
 
 
 def record_step(key: str, obj: dict, path: Path | None = None) -> None:
@@ -76,15 +94,16 @@ def record_step(key: str, obj: dict, path: Path | None = None) -> None:
     if key not in STEP_KEYS or not isinstance(obj, dict) or len(json.dumps(obj, ensure_ascii=False)) > 6000:
         raise ValueError("단계 번호는 00~20, 내용은 6,000자 이하 JSON 객체")
     p = path or DEBATE
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-        d = d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        d = {}
-    tm = d.setdefault("trade_mode", {"date": datetime.now().date().isoformat(), "steps": {}})
-    tm.setdefault("steps", {})[key] = obj
-    tm.setdefault("times", {})[key] = datetime.now().isoformat(timespec="seconds")
-    save_json(p, d)
+    with debate_lock(p):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            d = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            d = {}
+        tm = d.setdefault("trade_mode", {"date": datetime.now().date().isoformat(), "steps": {}})
+        tm.setdefault("steps", {})[key] = obj
+        tm.setdefault("times", {})[key] = datetime.now().isoformat(timespec="seconds")
+        save_json(p, d)
 
 
 def stage(text: str, path: Path | None = None) -> None:

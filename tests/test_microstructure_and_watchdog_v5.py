@@ -252,3 +252,14 @@ def test_brief_emits_machine_rule(tmp_path, monkeypatch):
     assert key in ("price_below", "price_above") and rule["bocpd_above"] == 0.5
     assert f"{rule[key]:.2f}" in row["falsification_trigger"]
     assert out["brief"]["symbols"]["NEW"]["falsification_rule"] == {}
+
+
+def test_status_separates_closed_market_from_missing_data():
+    from datetime import datetime, timedelta, timezone
+    ny = timezone(timedelta(hours=-5))
+    opened, closed = datetime(2026, 12, 16, 11, 0, tzinfo=ny), datetime(2026, 12, 19, 11, 0, tzinfo=ny)
+    book = {"ts": opened.isoformat(), "bids": [{"price": 10, "volume": 1}], "asks": [{"price": 10.1, "volume": 1}]}
+    assert ms.compute("AAA", now=opened)["status"] == "no_data"
+    assert ms.compute("AAA", now=closed)["status_note"] == "장 마감(호가 대기)"
+    assert ms.compute("AAA", book, now=opened)["status"] == "ok"
+    assert ms.compute("AAA", book, now=opened + timedelta(hours=1))["status"] == "stale"

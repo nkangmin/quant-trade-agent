@@ -1,6 +1,6 @@
 /* 화면 상태와 저장 설정. 그리기는 각 view 가 한다. */
 export const store = {
-  snap: null, telemetry: null, pods: null, tickers: [], view: "paper", page: "trade",
+  snap: null, telemetry: null, pods: null, tickers: [], view: "paper", page: "home",
   channel: "trade", replay: null, seen: new Set(), started: false, failed: false, lastOk: 0,
 };
 

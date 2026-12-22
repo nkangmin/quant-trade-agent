@@ -18,7 +18,7 @@ import usage  # noqa: E402
 CHAINS = {
     "corpus_macro":   [("gemini", "pro"), ("claude", "sonnet")],
     "hypothesis":     [("gemini", "pro"), ("claude", "sonnet")],
-    "event_parse":    [("gemini", "flash"), ("claude", "haiku")],
+    "event_parse":    [("gemini", "pro"), ("claude", "haiku")],     # 짧은 자료의 방향 믿음도 분석 역할 → Pro
     "formalize":      [("claude", "opus"), ("claude", "sonnet")],
     "verify_math":    [("claude", "opus"), ("claude", "sonnet")],
     "report_ko":      [("claude", "opus"), ("claude", "sonnet")],
@@ -28,7 +28,11 @@ CHAINS = {
     "red_team":       [("claude", "sonnet"), ("gemini", "pro")],     # 하위호환 별칭
     "arbitrate":      [("claude", "sonnet"), ("gemini", "pro")],
     "watchdog":       [("claude", "haiku"), ("gemini", "flash")],
+    # 서류·번역: 결제된 안티그래비티 Pro 를 먼저, 한도·장애면 Gemini API → Claude 순. 코덱스(미결제)는 가장 쉬운 서류만이라 여기엔 없다.
+    "clerical":       [("antigravity", "flash"), ("claude", "haiku")],
+    "translate":      [("antigravity", "flash"), ("gemini", "flash"), ("claude", "haiku")],
 }
+# 가족이 막혔을 때(쿨다운) 같은 사슬에서 건너뛰는 것이 기본이다. 사슬에 없는 가족을 끼워 넣지는 않는다.
 CLAUDE_IDS = {"opus": "opus", "sonnet": "sonnet", "haiku": "haiku"}
 
 _INJECT = re.compile("|".join([
@@ -54,7 +58,36 @@ def _default_claude(prompt: str, tier: str) -> str:
 
 
 def _default_gemini(prompt: str, tier: str) -> str:
-    return gemini_client.generate(prompt, tier=tier)
+    """분석 등급(pro)은 API 키에 Pro 쿼터가 없으면(429) 안티그래비티의 상위 Gemini 모델로 넘긴다."""
+    if tier != "pro":
+        return gemini_client.generate(prompt, tier=tier)
+    try:
+        return _default_antigravity(prompt, "pro")
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return gemini_client.generate(prompt, tier=tier)
+
+
+def _default_antigravity(prompt: str, tier: str) -> str:
+    """안티그래비티 명령줄(agy). macOS sandbox-exec 로 개인 폴더를 막고, 프로젝트 밖 빈 폴더에서 비밀 없는 환경으로 실행한다.
+    막을 수 없으면 부르지 않는다. 모델은 pro 등급이면 antigravity_team.TOP_MODEL, 아니면 MODEL."""
+    import os
+    import antigravity_team as ag
+    import translator
+    exe = ag.agy_binary()
+    if not exe or not translator.SEATBELT.exists():
+        raise RuntimeError("agy 를 격리해 실행할 수 없음")
+    ag.SANDBOX.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "TOSS", "TELEGRAM", "GEMINI", "OPENAI"))}
+    r = subprocess.run([str(translator.SEATBELT), "-p", translator.profile(), exe, "-p", prompt, "--model", ag.TOP_MODEL if tier == "pro" else ag.MODEL, "--sandbox",
+                        "--print-timeout", "400s"], cwd=str(ag.SANDBOX), env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=420)
+    if "RESOURCE_EXHAUSTED" in (r.stderr or ""):
+        e = RuntimeError("안티그래비티 한도")
+        e.kind = "quota"                              # type: ignore[attr-defined]
+        raise e
+    if r.returncode != 0:
+        raise RuntimeError("agy 호출 실패")
+    return r.stdout
 
 
 def _kind(e: Exception) -> str:
@@ -66,18 +99,93 @@ def _kind(e: Exception) -> str:
     return "error"
 
 
+# ── 동적 배정 정책: 결정론. 사슬을 줄이거나 순서·등급을 낮출 뿐, 가족을 더하거나 한도를 늘리지 않는다 ──
+COMPRESS_AT, HALT_AT = 0.70, 0.85
+ANTIGRAVITY_MIN_PCT = 5
+PROTECTED = ("18_risk_guardian", "risk_calculator", "futures_risk", "loss_guard")     # 코드·거부권: 절대 낮추지 않는다
+CORE_TASKS = ("formalize", "verify_math", "arbitrate", "watchdog", "red_team", "red_team_claude", "red_team_gemini")
+SHIFTABLE = ("corpus_macro", "hypothesis", "event_parse", "alpha_impl")
+CLERICAL_TASKS = ("clerical", "translate")
+
+
+def dynamic_routing_policy(usage_snapshot: dict) -> dict:
+    """스냅샷 {claude:{five_hour,seven_day}(0~1), antigravity:{remaining_pct}, gemini:{cooldown,error}, codex:{daily_limit}} → 결정.
+    부르지 않고 마감 기준(usage.threshold)만 읽는다. winddown=True 는 판단만 알린다(실행은 winddown.py)."""
+    snap = usage_snapshot or {}
+    c, a, g, x = (snap.get(k) or {} for k in ("claude", "antigravity", "gemini", "codex"))
+    used = max(float(c.get("five_hour") or 0), float(c.get("seven_day") or 0))
+    stop_at = usage.threshold()
+    level = "winddown" if used >= stop_at else "halt_clerical" if used >= HALT_AT else "compress" if used >= COMPRESS_AT else "normal"
+    pct = a.get("remaining_pct")
+    ag_ok = pct is None or pct >= ANTIGRAVITY_MIN_PCT
+    gem_ok = not (g.get("cooldown") or g.get("error") in ("quota", "timeout", 429))
+    claude_ok = used < min(HALT_AT, stop_at)
+    pick = lambda *rows: [name for name, ok in rows if ok]                                   # noqa: E731
+    analysis = ["claude", "gemini"] if level == "normal" else ["gemini", "antigravity", "claude"]
+    return {
+        "level": level,
+        "noncritical_effort": "normal" if level == "normal" else "low",
+        "halt_clerical": not claude_ok,            # Claude 가 하는 서류일만 멈춘다(외부 가족은 계속)
+        "winddown": level == "winddown",
+        "antigravity_ok": ag_ok,
+        "analysis": [f for f in analysis if not (f == "gemini" and not gem_ok) and not (f == "antigravity" and not ag_ok)],
+        "translate": pick(("antigravity", ag_ok), ("gemini", gem_ok), ("claude:haiku", claude_ok)),
+        "clerical": pick(("codex", not x.get("daily_limit")), ("antigravity", ag_ok), ("claude:24_25", claude_ok)),
+        "trading_core": "claude",
+        "protected": list(PROTECTED),
+    }
+
+
+def apply_policy(task: str, chain: list, policy: dict) -> list:
+    """사슬에 정책을 적용한다. 핵심 작업은 그대로. 나머지는 빼기·순서 바꾸기·등급 낮추기만 한다."""
+    if task in CORE_TASKS:
+        return list(chain)
+    out = list(chain)
+    if task in CLERICAL_TASKS:
+        if policy["halt_clerical"]:
+            out = [x for x in out if x[0] != "claude"]
+        if not policy["antigravity_ok"]:
+            out = [x for x in out if x[0] != "antigravity"]
+    if policy["level"] != "normal":
+        if task in SHIFTABLE:
+            out.sort(key=lambda x: x[0] == "claude")                 # 안정 정렬: Claude 를 뒤로
+        out = list(dict.fromkeys((f, "sonnet" if t == "opus" else t) for f, t in out))
+    return out
+
+
+def usage_snapshot(now: float | None = None) -> dict:
+    """저장된 값만 읽어 정책 입력을 만든다(모델 호출·알림 없음)."""
+    import time
+    from datetime import date
+    import codex_team
+    import handover
+    from common import load_json
+    now = now or time.time()
+    claude = {}
+    for name, w in ((load_json(usage.cache(), {}) or {}).get("windows") or {}).items():
+        if float(w.get("resetsAt", 0)) > now:
+            claude[name] = 1.0 if w.get("status") == "rejected" else float(w.get("utilization", 0))
+    h = handover.read()
+    resting = h.get("active") and now < float(h.get("until", 0))
+    return {"claude": claude, "antigravity": {"remaining_pct": 0 if resting else None},
+            "gemini": {"cooldown": not usage.family_available("gemini", now)},
+            "codex": {"daily_limit": (load_json(codex_team.book(), {}) or {}).get("blocked") == date.fromtimestamp(now).isoformat()}}
+
+
 def route(task: str, prompt: str, callers: dict | None = None, now: float | None = None) -> dict:
     """사슬을 따라 호출한다. 성공: {ok, text, family, tier, attempts, fallback}. 전부 실패: ok=False(호출자는 quant_core 만으로 진행)."""
     chain = CHAINS.get(task)
     if not chain:
         raise ValueError(f"알 수 없는 작업: {task}")
+    first = chain[0][0]
+    chain = apply_policy(task, chain, dynamic_routing_policy(usage_snapshot(now)))
     callers = callers or {}
-    attempts, first = [], chain[0][0]
+    attempts = []
     for fam, tier in chain:
         if not usage.family_available(fam, now):
             attempts.append({"family": fam, "tier": tier, "skipped": "cooldown"})
             continue
-        fn = callers.get(fam) or (_default_gemini if fam == "gemini" else _default_claude)
+        fn = callers.get(fam) or {"gemini": _default_gemini, "antigravity": _default_antigravity}.get(fam, _default_claude)
         try:
             text = fn(prompt, tier)
         except Exception as e:                       # noqa: BLE001  장애는 폴백 사유일 뿐 중단 사유가 아니다

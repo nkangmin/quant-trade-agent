@@ -44,10 +44,8 @@ def _no_fees(monkeypatch):
 def _isolate_session(tmp_path, monkeypatch):
     """진행 중인 실제 세션이 테스트 결과를 바꾸거나, 테스트가 세션 파일을 쓰지 않게 한다."""
     import session
-    import telegram_session
     monkeypatch.setattr(session, "FILE", tmp_path / "session.json")
     monkeypatch.setattr(session, "WATCH_DIR", tmp_path / "watch")
-    monkeypatch.setattr(telegram_session, "PENDING", tmp_path / "tg_pending.json")
     import usage
     monkeypatch.setattr(usage, "cache", lambda: tmp_path / "usage.json")
 

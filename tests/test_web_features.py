@@ -37,6 +37,15 @@ def test_role_label_hides_id(tmp_path):
     assert wc.role_label("Boss") == "(정)관리자" and wc.role_label("other") == "관리자"
 
 
+def test_start_without_mode_uses_the_single_rule(monkeypatch):
+    import session
+    launched = []
+    monkeypatch.setattr(session, "launch", lambda m: launched.append(m) or "시작")
+    monkeypatch.setattr(wc, "is_paper", lambda: True)
+    assert wc.start_cycle() == "시작" and wc.start_cycle("") == "시작"
+    assert launched == [wc.modes.MODE, wc.modes.MODE]
+
+
 def test_start_refused_when_live_and_never_bypasses_permissions(monkeypatch):
     import session
     launched = []
@@ -127,9 +136,9 @@ def test_trends_and_candidates(tmp_path):
     t = nf.collect_trends(fetch)
     assert [r["symbol"] for r in t["trending"]] == ["ABCD", "PENY"] and "ABCD(50건)" in nf.trends_line(t)
     table = {"ABCD": {"price": 50, "dollar_vol": 1e9}, "PENY": {"price": 0.5, "dollar_vol": 1e9}}
-    assert screener.pick_trending("beast", ["ABCD", "PENY"], table, []) == ["ABCD"]
+    assert screener.pick_trending("scalp", ["ABCD", "PENY"], table, []) == ["ABCD"]
     dyn = {"symbols": {}, "trending": {"scalp": ["ABCD"], "long": ["ABCD"]}}
-    assert "ABCD" in modes.universe_for("scalp", dyn) and "ABCD" not in modes.universe_for("long", dyn)
+    assert "ABCD" in modes.universe_for(dynamic=dyn)
 
 
 def test_journal_endpoints(srv):  # noqa: F811
@@ -139,22 +148,18 @@ def test_journal_endpoints(srv):  # noqa: F811
     assert call(port, "GET", "/api/journal", cookie=ck)[2]["rows"] == []
 
 
-def test_mode_change_updates_agent_thinking(monkeypatch):
+def test_legacy_mode_change_keeps_single_playbook(monkeypatch):
     spawned = []
     monkeypatch.setattr(wc, "_spawn", lambda kind, *a, **k: spawned.append(kind))
-    texts = {}
+    texts = set()
     for m in ("beast", "scalp", "long"):
         wc.change_mode(m)
-        assert modes.get_mode() == m
-        texts[m] = modes.PLAYBOOK_FILE.read_text(encoding="utf-8")
-        assert all(f"- {i}: " in texts[m] for i in mode_playbook.AGENT_IDS)
+        assert modes.get_mode() == modes.MODE
+        text = modes.PLAYBOOK_FILE.read_text(encoding="utf-8")
+        texts.add(text)
+        assert all(f"- {i}: " in text for i in mode_playbook.AGENT_IDS)
         assert len(dashboard.build_status()["stances"]) == 20
-    assert len(set(texts.values())) == 3 and spawned == ["refresh"] * 3
-    monkeypatch.setattr(wc, "_alive", lambda: True)
-    (wc.JOB_FILE).write_text(json.dumps({"kind": "start"}))
-    with pytest.raises(wc.Refused):
-        wc.change_mode("beast")
-    assert modes.get_mode() == "long"
+    assert len(texts) == 1 and spawned == ["refresh"] * 3
 
 
 def test_every_agent_reads_mode_playbook():

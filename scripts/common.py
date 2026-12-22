@@ -6,6 +6,7 @@ import csv
 import functools
 import json
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -107,10 +108,13 @@ def load_json(path: Path, default):
 
 def save_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")   # 동시에 써도 겹치지 않는 이름
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def default_state(capital: float = DEFAULT_CAPITAL) -> dict:

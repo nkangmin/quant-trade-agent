@@ -12,7 +12,8 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response, Streami
 from starlette.concurrency import run_in_threadpool
 
 import common
-import dashboard as d
+import dashboard as d  # noqa: E402
+import host_metrics
 import dashboard_auth
 import insights
 import org_chart
@@ -30,7 +31,7 @@ api = APIRouter(dependencies=[Depends(require_user)])
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 GET = ["GET", "HEAD"]
 
-CHART_TTL, CHART_CACHE_MAX = 300, 200
+CHART_TTL, CHART_CACHE_MAX = 30, 200
 _chart_cache: dict[str, tuple[float, dict | None]] = {}
 _chart_lock = threading.Lock()
 _login_lock = threading.Lock()
@@ -200,8 +201,8 @@ async def stream(request: Request):
 
 # ---------------------------------------------------------------- 차트·호가·뉴스
 def fetch_bars(sym: str) -> dict | None:
-    """저장된 봉이 없는 종목만 그때 받아 메모리에 5분 둔다(실패도 5분 기억). 디스크에는 쓰지 않는다."""
-    if (d.DATA / "replay_active.json").exists():           # 과거 재현 중에는 미래 시세를 가져오지 않는다
+    """실시간이 끊긴 종목의 지연 시세(yfinance)를 받아 메모리에 30초 둔다(실패도 30초 기억). 디스크에는 쓰지 않는다."""
+    if d.replay_running():                                 # 과거 재현 중에는 미래 시세를 가져오지 않는다
         return None
     with _chart_lock:
         hit = _chart_cache.get(sym)
@@ -215,10 +216,12 @@ def fetch_bars(sym: str) -> dict | None:
             name = f"{sym}=F" if is_future else common.yahoo_symbol(sym)
             daily = market_feed.download([name], "1d", "2y")
             intra = market_feed.download([name], "5m", "5d")
+            minute = market_feed.download([name], "1m", "5d")
             if name in daily or name in intra:
                 data = {"source": "yfinance", "asof": datetime.now().isoformat(timespec="seconds"),
                         "daily": market_feed._rows(daily[name], 260) if name in daily else [],
-                        "m5": market_feed._rows(intra[name], 400) if name in intra else []}
+                        "m5": market_feed._rows(intra[name], 400) if name in intra else [],
+                        "m1": market_feed._rows(minute[name], 2000) if name in minute else []}
         except Exception as e:  # noqa: BLE001
             print(f"{sym} 차트 조회 실패: {type(e).__name__}")
         if len(_chart_cache) >= CHART_CACHE_MAX:
@@ -245,7 +248,20 @@ def book(request: Request):
 @get(api, "/api/microstructure")
 def microstructure(request: Request):
     sym = _symbol(request)
-    return reply({"symbol": sym, "data": _data_json(f"microstructure/{sym}.json") or None})
+    usable = d.replay_running() or d.book_live(sym)          # 지난·추정 호가로 만든 지표는 보이지 않는다
+    return reply({"symbol": sym, "data": (_data_json(f"microstructure/{sym}.json") or None) if usable else None})
+
+
+@get(api, "/api/market_home")
+def market_home(request: Request):
+    return reply(d.home_view.build_home(d.DATA, _q(request, "country") or "all", _q(request, "kind") or "tamount",
+                                        _q(request, "duration") or "realtime"))
+
+
+@get(api, "/api/market_stock")
+def market_stock(request: Request):
+    r = d.home_view.build_stock(d.DATA, _q(request, "symbol") or "")
+    return reply(r or {"error": "bad_symbol"}, 200 if r else 400)
 
 
 @get(api, "/api/news")
@@ -254,6 +270,11 @@ def news(request: Request):
 
 
 # ---------------------------------------------------------------- 장부·포드·분석
+@get(api, "/api/runtime_metrics")
+def runtime_metrics(request: Request):
+    return reply(host_metrics.collect(getattr(request.app.state, "streams", None)))
+
+
 @get(api, "/api/futures")
 def futures(request: Request):
     return reply(d.build_futures(_view(request)))
@@ -365,11 +386,6 @@ def system():
 @get(api, "/api/doctor")
 def doctor():
     return reply(d.build_doctor())
-
-
-@get(api, "/api/co_dev")
-def co_dev():
-    return reply(d.build_co_dev())
 
 
 @get(api, "/api/job")

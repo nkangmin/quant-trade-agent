@@ -1,8 +1,7 @@
 """모드별 종목 선별기: 후보 풀 → 유동성·가격 필터 → 모드 성격에 맞는 순위 → data/universe_dynamic.json.
 
-- 야수: 당일 등락률·거래량 급증 상위 (고변동). 레버리지 ETF 는 후보에 있으면 허용(야수 전용).
 - 횡보 스캘핑: 추세가 약하고(ADX 낮음) 변동폭이 일정한 종목.
-- 장기: 고정 유니버스를 쓰므로 선별하지 않는다.
+- 고정 유니버스는 선별 없이 항상 포함한다.
 실적 발표일은 yfinance 에서 가져와 earnings 에 기록한다(risk_calculator 의 D-2 블랙아웃이 사용). 조회 실패 종목은 표시만 하고 막지 않는다.
 """
 from __future__ import annotations
@@ -18,7 +17,7 @@ import modes  # noqa: E402
 import ta_engine  # noqa: E402
 from common import BLUE_CHIPS, BROAD_ETFS, DATA, SECTOR_ETFS, load_json, save_json  # noqa: E402
 
-TOP_N = {"beast": 14, "scalp": 16}
+TOP_N = {"scalp": 16}
 MIN_PRICE = {m: modes.MODES[m]["min_price"] for m in TOP_N}                  # 하한의 원본은 modes.MODES
 MIN_DOLLAR_VOL = {m: modes.MODES[m]["min_dollar_volume"] for m in TOP_N}
 
@@ -41,11 +40,8 @@ def metrics(df: pd.DataFrame) -> dict | None:
 def rank(mode: str, table: dict[str, dict]) -> list[str]:
     keep = {s: m for s, m in table.items()
             if m and m["price"] >= MIN_PRICE[mode] and m["dollar_vol"] >= MIN_DOLLAR_VOL[mode]}
-    if mode == "beast":
-        key = lambda s: -(abs(keep[s]["chg"]) * 0.5 + min(keep[s]["rvol"], 6) * 2 + keep[s]["atrp"])
-    else:
-        keep = {s: m for s, m in keep.items() if m["adx"] < 25 and 0.8 <= m["atrp"] <= 3.5 and s not in modes.LEVERAGED}
-        key = lambda s: keep[s]["adx"] + abs(keep[s]["atrp"] - 1.8) * 3
+    keep = {s: m for s, m in keep.items() if m["adx"] < 25 and 0.8 <= m["atrp"] <= 3.5 and s not in modes.LEVERAGED}
+    key = lambda s: keep[s]["adx"] + abs(keep[s]["atrp"] - 1.8) * 3
     return sorted(keep, key=key)[:TOP_N[mode]]
 
 
@@ -89,10 +85,9 @@ def earnings_dates(symbols: list[str]) -> dict[str, str]:
 def build(downloader, with_earnings: bool = True, path: Path | None = None, trend: list[str] | None = None) -> dict:
     """downloader(symbols) -> {sym: DataFrame}. 결과를 universe_dynamic.json 으로 저장."""
     # 거래소 제한 없음: NYSE·S&P500 대형주를 후보에 더한다(ETF 는 변동이 작아 스윙 후보에만)
-    pool = {"beast": list(dict.fromkeys(modes.BEAST_CANDIDATES + BLUE_CHIPS)),
-            "scalp": list(dict.fromkeys(modes.SCALP_CANDIDATES + BLUE_CHIPS + BROAD_ETFS + SECTOR_ETFS))}
+    pool = {"scalp": list(dict.fromkeys(modes.SCALP_CANDIDATES + BLUE_CHIPS + BROAD_ETFS + SECTOR_ETFS))}
     trend = trend or []
-    allsyms = sorted(set(pool["beast"]) | set(pool["scalp"]) | set(trend))
+    allsyms = sorted(set(pool["scalp"]) | set(trend))
     dfs = downloader(allsyms)
     table = {s: metrics(dfs[s]) for s in dfs}
     symbols = {m: rank(m, {s: table.get(s) for s in pool[m]}) for m in pool}

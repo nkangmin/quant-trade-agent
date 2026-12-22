@@ -79,9 +79,10 @@ _LOWER_STATUS = {"proposed": "HOLD", "specified": "HOLD", "lookahead_tested": "H
 
 
 def _status(v) -> str:
-    if v in STATUSES:
-        return v
-    return _LOWER_STATUS.get(v, "HOLD") if isinstance(v, str) else "HOLD"
+    if not isinstance(v, str):
+        return "HOLD"
+    s = v.strip()
+    return s.upper() if s.upper() in STATUSES else _LOWER_STATUS.get(s.lower(), "HOLD")
 
 
 def _gauntlet_text(h: dict) -> str:
@@ -150,6 +151,7 @@ def build(root: Path) -> dict:
     qdir = root / "docs" / "quant_research"
     v = _read_json(qdir / "verdict.json") or {}
     declared = v.get("verdict")
+    declared = declared.strip().upper() if isinstance(declared, str) else None
     docs = [_doc_row(qdir, *d) for d in DOCS]
     cards = (qdir / "model_cards")
     n_cards = len(list(cards.glob("*.md"))) if cards.is_dir() else 0

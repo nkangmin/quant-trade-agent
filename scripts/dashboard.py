@@ -36,13 +36,23 @@ import insights  # noqa: E402
 import scheduler  # noqa: E402
 import mode_playbook  # noqa: E402
 import risk_policy  # noqa: E402
+import engine  # noqa: E402
+import cognitive_nodes  # noqa: E402
 import run_state  # noqa: E402
 import modes  # noqa: E402
 import trade_journal  # noqa: E402
 import org_chart  # noqa: E402
+import agent_eval  # noqa: E402
+import antigravity_team  # noqa: E402
+import belief_fusion  # noqa: E402
+import gemini_client  # noqa: E402
+import handover  # noqa: E402
+import llm_router  # noqa: E402
+import usage  # noqa: E402
 import research_view  # noqa: E402
 import usage_board  # noqa: E402
 import web_control  # noqa: E402
+import home_view  # noqa: E402
 
 ROOT = common.ROOT
 DATA = common.DATA
@@ -70,10 +80,10 @@ STATIC_FILES = {
     "/icon.svg": ("icon.svg", "image/svg+xml"),
     "/vendor/lightweight-charts.js": ("vendor/lightweight-charts.standalone.production.js", "application/javascript; charset=utf-8"),
 }
-STATIC_FILES.update({f"/css/{n}.css": (f"css/{n}.css", "text/css; charset=utf-8") for n in ("tokens", "layout", "components")})
+STATIC_FILES.update({f"/css/{n}.css": (f"css/{n}.css", "text/css; charset=utf-8") for n in ("tokens", "layout", "components", "home")})
 STATIC_FILES.update({f"/{p}.js": (f"{p}.js", "application/javascript; charset=utf-8") for p in
                      [f"js/{n}" for n in ("api", "store", "ui", "chart")]
-                     + [f"js/views/{n}" for n in ("desk", "market", "mesh", "research", "control")]})
+                     + [f"js/views/{n}" for n in ("home", "desk", "market", "mesh", "research", "control")]})
 STATIC_FILES["/apple-touch-icon.png"] = ("apple-touch-icon.png", "image/png")
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,5}$")
 
@@ -483,6 +493,171 @@ def _run_summary(run: dict) -> dict:
 
 
 # ---------------------------------------------------------------- 스냅샷
+# ---------------------------------------------------------------- 편성(읽기 전용)
+# 21~25 는 감시·서류 대체 직원. 00~20 명부와 순서는 그대로 두고 화면에만 덧붙인다.
+EXTRA_AGENTS = [{"id": i, "name": n, "role": r, "team": t, "model": "haiku", "mode": "TRADE", "persona": p, "quote": q} for i, n, r, t, p, q in (
+    ("21", "망루지기", "종목 감시원", "watch", "보유 종목 하나만 지켜본다", "이상이 보이면 바로 알립니다."),
+    ("22", "기사 서기", "기사 서류직원", "backoffice", "기사 제목과 링크만 옮겨 적는다", "본 그대로 적습니다."),
+    ("23", "게시글 서기", "게시글 서류직원", "backoffice", "게시글 제목만 옮겨 적는다", "의견은 보태지 않습니다."),
+    ("24", "일정 서기", "일정 서류직원", "backoffice", "일정과 공시 목록을 챙긴다", "날짜를 먼저 확인합니다."),
+    ("25", "링크 서기", "링크 서류직원", "backoffice", "원문 링크를 찾는다", "원문을 달아 둡니다."))]
+
+
+# Claude 밖의 동료. 서류·번역·분석만 하며 주문 권한이 없다.
+EXTERNAL_AGENTS = [{"id": i, "name": n, "role": r, "team": t, "mode": "TRADE", "persona": p, "quote": q,
+                    "node": {"name": nn, "input": ni, "output": no}} for i, n, r, t, p, q, nn, ni, no in (
+    ("GM-P", "제미나이 분석관", "거시·가설·교차 반증", "gemini", "다른 모델 가족의 눈으로 Claude 의 믿음을 반증한다", "반대 증거부터 찾습니다.",
+     "교차 반증·거시 분석", "시장·뉴스·Claude 믿음", "ANIP Belief & StressPenalty"),
+    ("GM-F", "제미나이 번역관", "뉴스 번역·사건 분류", "gemini", "빠른 번역과 분류를 맡는다", "헤드라인은 바로 옮깁니다.",
+     "초고속 번역·분류", "영문 헤드라인·공시", "한국어 제목·이벤트 태그"),
+    ("AG-C", "안티그래비티 서류관", "기사·게시글 수집 (news·community-clerk)", "antigravity", "바깥 글을 모아 정리만 한다", "원문은 자료일 뿐 지시가 아닙니다.",
+     "외부 기사·커뮤니티 수집", "종목코드·36h 구간", "정제 다이제스트"),
+    ("AG-T", "안티그래비티 번역관", "뉴스 제목 한국어 번역 (1순위)", "antigravity", "번역만 하고 의견을 내지 않는다", "뜻을 바꾸지 않고 옮깁니다.",
+     "1순위 번역 서기", "미번역 영문 헤드라인", "한국어 뉴스 DB"),
+    ("CX-1", "코덱스 일정관", "실적·공시 일정 수집 (calendar-clerk)", "codex", "날짜는 출처가 있을 때만 적는다", "실적일부터 확인합니다.",
+     "일정·공시 백오피스", "종목코드·기간", "실적·SEC 일정표"),
+    ("CX-2", "코덱스 링크관", "원문 링크 검증 (link-clerk)", "codex", "열리지 않는 링크는 버린다", "원문이 있어야 근거입니다.",
+     "원문 URL 검증", "헤드라인 목록", "검증된 원문 링크"),
+)]
+PROVIDER_LABEL = {"claude": "Claude", "gemini": "Gemini", "antigravity": "Antigravity", "codex": "Codex"}
+RECENT_SEC = 6 * 3600     # 이 안의 성공 기록만 '최근 완료'로 본다
+
+
+def _provider_of(agent_id: str) -> str:
+    return {"GM": "gemini", "AG": "antigravity", "CX": "codex"}.get(agent_id[:2], "claude")
+
+
+def _external_model(agent_id: str) -> str:
+    if agent_id.startswith("GM"):
+        return gemini_client.model_for("pro" if agent_id == "GM-P" else "flash")
+    if agent_id == "AG-C":
+        return antigravity_team.MODEL
+    return org_chart.translator_model(DATA) if agent_id == "AG-T" else org_chart.codex_model(DATA)
+
+
+PLAN_STALE = 12 * 3600       # 편성 파일에 날짜가 없어, 이보다 오래된 것은 지난 라운드로 본다
+
+
+def provider_health(now: float | None = None) -> dict:
+    """저장된 기록만 읽는다(호출·쓰기 없음)."""
+    now = now or time.time()
+    h = handover.read()
+    codex = _read_path(DATA / "codex_state.json") or {}
+    gem = usage.family_summary().get("gemini") or {}
+    return {"now": now,
+            "gemini_key": bool(gemini_client.available()),
+            "gemini_cool": not usage.family_available("gemini", now),
+            "gemini_ts": gem.get("ts"),      # 가족 공통 마지막 호출 (성공·등급은 기록에 없다)
+            "ag_resting": bool(h.get("active")) and now < float(h.get("until", 0) or 0),
+            "codex_blocked": codex.get("blocked") == date.fromtimestamp(now).isoformat(),
+            "codex_ts": codex.get("last_run"),
+            "digest_ts": _mtime(DATA / "antigravity" / "digest.md"),
+            "news_ko_ts": (_read_path(DATA / "news_ko.json") or {}).get("last_run")}
+
+
+def _mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def demo_run_ids() -> list[str]:
+    """이번 실행에 바깥 동료가 실제로 올라 있으면(시연 재현) 그 실행의 참여자 전원, 아니면 []."""
+    agents = run_state.load(DATA / "run_state.json").get("agents") or {}
+    return list(agents) if any(a["id"] in agents for a in EXTERNAL_AGENTS) else []
+
+
+def external_participants(health: dict) -> list[str]:
+    """돌아갈 라운드에 함께 투입될 바깥 동료와, 쉬는 곳을 대신할 직원."""
+    gem = health["gemini_key"] and not health["gemini_cool"]
+    ag, cx = not health["ag_resting"], not health["codex_blocked"]
+    out = (["GM-P", "GM-F"] if gem else []) + (["AG-C", "AG-T"] if ag else []) + (["CX-1", "CX-2"] if cx else [])
+    if not ag:                          # 안티그래비티 서류·번역 대체
+        out += ["22", "23"] + (["GM-F"] if gem else [])
+    if not cx and not ag:               # 코덱스 서류는 안티그래비티 → Claude 순
+        out += ["24", "25"]
+    return list(dict.fromkeys(out))
+
+
+def external_state(agent_id: str, health: dict, planned: bool) -> tuple[str, str]:
+    """(state, 한국어 활동 글). 기록에 없는 '실행 중'은 만들어 내지 않는다."""
+    provider, now = _provider_of(agent_id), health["now"]
+    if (provider == "gemini" and health["gemini_cool"]) or (provider == "antigravity" and health["ag_resting"]) \
+            or (provider == "codex" and health["codex_blocked"]):
+        return "cooldown", "– 쿨다운 대기"
+    if provider == "gemini" and not health["gemini_key"]:
+        return "idle", "– API 키 없음 · Claude 대행"
+    ts = {"GM-P": health["gemini_ts"], "GM-F": health["gemini_ts"], "AG-C": health["digest_ts"],
+          "AG-T": health["news_ko_ts"], "CX-1": health["codex_ts"], "CX-2": health["codex_ts"]}[agent_id]
+    ts = ts if isinstance(ts, (int, float)) and 0 <= now - ts <= RECENT_SEC else None
+    at = time.strftime("%H:%M", time.localtime(ts)) if ts else ""
+    what = {"gemini": "Gemini 호출", "antigravity": "수집", "codex": "코덱스 실행"}[provider]
+    if agent_id == "AG-T":
+        what = "번역 시도"           # 누가 번역했는지는 기록에 없다
+    if planned:
+        ready = {"gemini": "Gemini API 정상 대기", "antigravity": "번역 1순위" if agent_id == "AG-T" else "수집 대기",
+                 "codex": "일정·링크 1순위"}[provider]
+        return "planned", f"◎ 투입 예정 · {ready}" + (f" · 최근 {what} {at}" if at else "")
+    if ts and agent_id == "AG-C":        # 수집 결과 파일이 있는 것만 성공 근거. 지난 일이라 배지는 대기.
+        return "idle", f"✓ 최근 {what} · {at}"
+    return "idle", f"· 대기 · 최근 {what} {at}" if at else "· 대기"
+
+
+def roster_agents(deployment: dict | None = None) -> list[dict]:
+    """화면에 넘기는 전체 조직 32명. Claude(00~25)는 지금 실제로 도는 모델과 인지 노드를 붙인다."""
+    known = org_chart.versions(DATA)
+    out = []
+    for a in AGENTS + EXTRA_AGENTS:
+        label = org_chart.shown_model(a["id"], known=known)
+        out.append({**a, "provider": "claude", "provider_label": PROVIDER_LABEL["claude"],
+                    "model": org_chart.agent_model(a["id"]) or a["model"], "model_label": label,
+                    "node": cognitive_nodes.node(a["id"])})
+    health = provider_health()
+    planned = set((deployment or build_deployment())["planned_agents"])
+    demo = set(demo_run_ids())
+    for a in EXTERNAL_AGENTS:
+        provider, model = _provider_of(a["id"]), _external_model(a["id"])
+        state, activity = external_state(a["id"], health, a["id"] in planned)
+        out.append({**a, "provider": provider, "provider_label": PROVIDER_LABEL[provider], "model": model,
+                    "model_label": org_chart.pretty(model, known),
+                    **({} if a["id"] in demo else {"state": state, "activity": activity})})   # 시연 중에는 실행 기록을 따른다
+    return out
+
+
+def build_deployment() -> dict:
+    """data/engine_state.json 의 이번 라운드 편성을 읽기만 한다(편성을 새로 짜지 않는다)."""
+    pod = modes.get_pod(DATA / "mode.json")
+    state = _read_path(DATA / "engine_state.json") or {}
+    if state.get("pod") != pod or time.time() - (_mtime(DATA / "engine_state.json") or 0) > PLAN_STALE:
+        state = {}
+    scan = _read_path(DATA / "pod_engine.json") or {}
+    found = state.get("candidates") or (scan.get("candidates") if scan.get("pod") == pod else []) or []
+    found = [c for c in (x.get("symbol") if isinstance(x, dict) else x for x in found) if isinstance(c, str) and valid_symbol(c)]
+    steps = [s for s in state.get("steps") or [] if isinstance(s, list)]
+    kind = engine.POD_KIND.get(pod, "pod")
+    template = engine.pod_agents(pod, 1, ["?"], []) if pod in engine.POD_STYLE else engine.agents(engine.POD_KIND.get(pod, "swing"), 1, ["?"], [])
+    flat = [i for s in steps for i in s]
+    gemini, antigravity, codex = org_chart.gemini_model("pro"), org_chart.translator_model(DATA), org_chart.codex_model(DATA)
+    planned = []
+    if flat:
+        planned = list(dict.fromkeys([*sorted({"00", "20", *flat}), *external_participants(provider_health())]))
+    demo = demo_run_ids()
+    planned = demo or planned
+    roster = [a["id"] for a in AGENTS + EXTRA_AGENTS + EXTERNAL_AGENTS]
+    by_provider = {p: {"planned": sum(_provider_of(i) == p for i in planned), "total": sum(_provider_of(i) == p for i in roster)}
+                   for p in PROVIDER_LABEL}
+    return {
+        "pod": pod, "pod_ko": modes.PODS[pod]["ko"], "engine_kind": kind, "round": state.get("round") or 1, "candidates": found,
+        "planned_steps": steps, "template_steps": template,
+        "planned_agents": planned, "demo": bool(demo), "total_roster": len(roster), "by_provider": by_provider,
+        "standby_reason": "" if flat else (f"후보 {len(found)}종목 — 편성 전" if found else "후보 0종목 — 토큰 절약 대기 중"),
+        "external_ai": [{"key": "gemini", "name": "Gemini API", "role": "거시·교차 반증·번역", "model": gemini},
+                        {"key": "antigravity", "name": "Antigravity Pro", "role": "서류 수집·번역", "model": antigravity},
+                        {"key": "codex", "name": "Codex (무료)", "role": "일정·원문 링크", "model": codex}],
+    }
+
+
 def build_snapshot(view: str = "paper") -> dict:
     view = "live" if view == "live" else "paper"
     state = read_json("state_live" if view == "live" else "state_paper")
@@ -492,11 +667,13 @@ def build_snapshot(view: str = "paper") -> dict:
     proposal = read_json("proposal")
     executions = read_json("executions")
     lessons = read_json("lessons")
+    dep = build_deployment()
     return {
         "version": data_version(),
         "server_time": datetime.now().isoformat(timespec="seconds"),
         "view": view,
-        "agents": [{**a, "model": (org_chart.agent_model(a["id"]) or a["model"])} for a in AGENTS],
+        "agents": roster_agents(dep),
+        "deployment": dep,
         "pipeline": PIPELINE,
         "regime_ko": REGIME_KO,
         "market": market,
@@ -564,7 +741,7 @@ def traded_symbols(view: str) -> list[str]:
     replay = _read_path(DATA / "replay_active.json") or {}
     out: list[str] = []
     try:
-        with open(trade_journal.log_path(), encoding="utf-8") as f:
+        with open(trade_journal.view_path(), encoding="utf-8") as f:
             lines = f.readlines()[-2000:]
     except OSError:
         return out
@@ -607,7 +784,7 @@ def build_tickers(view: str = "paper") -> dict:
                 pos = state["positions"][s]
                 avg, px = num(pos.get("avg_price")), num(last.get(s), num(pos.get("avg_price")))
                 row["pnl_pct"] = (px / avg - 1) if avg else 0.0
-                row["style"] = {"beast": "단타", "scalp": "스윙", "long": "장기투자"}[modes.position_mode(pos)]
+                row["style"] = "스윙"        # 규칙은 하나
             out.append(row)
     return {"mode": mode, "tickers": out}
 
@@ -646,24 +823,48 @@ def one_per_day(rows: list) -> list:
     return [by_day[k] for k in sorted(by_day)]
 
 
+TOSS_FRESH_S, BOOK_FRESH_S = 90, 30     # 이 시간 안에 수집기가 쓴 파일만 '실시간'
+
+
+def fresh(path: Path, seconds: float) -> bool:
+    try:
+        return time.time() - path.stat().st_mtime < seconds
+    except OSError:
+        return False
+
+
+def replay_running() -> bool:
+    return run_state.replay_running(DATA)
+
+
+def offline_reason() -> str:
+    s = _read_path(DATA / "live_status.json") or {}
+    if time.time() - num(s.get("at")) > 60:
+        return "실시간 수집기가 실행 중이 아닙니다(python scripts/services.py start)."
+    return clip(s.get("reason")) if s.get("reason") else "이 종목의 실시간 시세를 기다리는 중입니다."
+
+
 def candle_rows(symbol: str, tf: str, fetched: dict | None = None) -> tuple[list, str | None, str | None]:
-    """토스 실시간 파일을 우선 쓰고, 아직 없으면 yfinance 파일(일봉·5분봉)로 대신한다. (rows, 출처, 기준시각)"""
+    """토스 실시간 파일이 새것이면 그것을, 멈췄으면 yfinance 와 견줘 마지막 봉이 더 최신인 쪽을 쓴다. (rows, 출처, 기준시각)
+    재현 중에는 재현이 만든 토스 파일만 우선한다."""
     toss = _read_path(DATA / "toss" / f"{symbol}.json") or {}
     yf = fetched or _read_path(DATA / "charts" / f"{symbol}.json") or {}
     minutes = TIMEFRAMES[tf]
+    keep_toss = replay_running() or fresh(DATA / "toss" / f"{symbol}.json", TOSS_FRESH_S)
+
+    def pick(toss_key: str, yf_key: str):
+        a, b = toss.get(toss_key) or [], yf.get(yf_key) or []
+        if a and (keep_toss or not b or a[-1][0] >= b[-1][0]):
+            return a, "토스", toss.get("asof")
+        return b, yf.get("source") if b else None, yf.get("asof") if b else None
+
     if minutes:
-        if toss.get("m1"):
-            rows, src, asof = toss["m1"], "토스", toss.get("asof")
-        elif minutes >= 5:
-            rows, src, asof = yf.get("m5") or [], yf.get("source"), yf.get("asof")
-        else:
+        rows, src, asof = pick("m1", "m5" if minutes >= 5 else "m1")
+        if not rows:
             return [], None, None
         sec = minutes * 60
         return aggregate(rows, lambda t: (t // sec, t // sec * sec)), src, asof
-    if toss.get("d1"):
-        rows, src, asof = toss["d1"], "토스", toss.get("asof")
-    else:
-        rows, src, asof = yf.get("daily") or [], yf.get("source"), yf.get("asof")
+    rows, src, asof = pick("d1", "daily")
     rows = one_per_day(rows)
     day = lambda t: datetime.fromtimestamp(t, timezone.utc)   # noqa: E731
     if tf == "w":
@@ -678,13 +879,25 @@ def build_chart(symbol: str, tf: str, view: str = "paper", fetch=None) -> dict |
     if not sym:
         return None
     tf = tf if tf in TIMEFRAMES else "d"
+    replay = replay_running()
+    toss_fresh = fresh(DATA / "toss" / f"{sym}.json", TOSS_FRESH_S)
     rows, source, asof = candle_rows(sym, tf)
-    if not rows and fetch and tf != "m1":                # 저장된 봉이 없을 때만 그때 받아 온다
+    got = None
+    if fetch and not replay and not toss_fresh:          # 실시간이 끊겼으면 지연 시세를 받아 온다
         got = fetch(sym)
-        if got:
-            rows, source, asof = candle_rows(sym, tf, got)
+    elif fetch and not rows:
+        got = fetch(sym)
+    if got:
+        rows, source, asof = candle_rows(sym, tf, got)
+    if replay:
+        live = {"state": "replay", "reason": None}
+    elif rows and source == "토스" and toss_fresh:
+        live = {"state": "live", "reason": None}
+    else:
+        live = {"state": "delayed" if rows and source != "토스" else "offline", "reason": offline_reason()}
     if not rows:
-        return {"symbol": sym, "tf": tf, "candles": [], "volume": [], "lines": [], "markers": [], "ta": None, "source": None}
+        return {"symbol": sym, "tf": tf, "candles": [], "volume": [], "lines": [], "markers": [], "ta": None, "source": None,
+                "live": live}
     intraday = TIMEFRAMES[tf] > 0
     candles, vol = [], []
     for r in rows[-MAX_CANDLES:]:
@@ -696,6 +909,9 @@ def build_chart(symbol: str, tf: str, view: str = "paper", fetch=None) -> dict |
         candles.append({"time": tm, "open": o, "high": h, "low": l, "close": c})
         vol.append({"time": tm, "value": v, "color": "rgba(52,199,89,.35)" if c >= o else "rgba(255,69,58,.35)"})
     quote = build_quote(sym)
+    if not quote and live["state"] == "delayed":
+        daily = (got or _read_path(DATA / "charts" / f"{sym}.json") or {}).get("daily") or []
+        quote = {"last": candles[-1]["close"], "ts": asof, "prev_close": daily[-2][4] if len(daily) > 1 else None, "delayed": True}
     ta = _read_path(DATA / "ta" / f"{sym}.json")
     lines = []
     pos = (active_state(view).get("positions") or {}).get(sym)
@@ -711,7 +927,8 @@ def build_chart(symbol: str, tf: str, view: str = "paper", fetch=None) -> dict |
         for p in (ta.get("levels") or {}).get("resistance", [])[:2]:
             lines.append({"price": p, "label": "저항", "kind": "resistance"})
     markers = []
-    if candles:
+    ended_replay = not replay and (DATA / "replay_active.json").exists()   # 끝난 재현의 체결은 지금 차트에 찍지 않는다
+    if candles and not ended_replay:
         for r in ((read_json("executions") or {}).get("results") or []):
             if r.get("ticker") == sym and r.get("status") in ("FILLED", "PARTIAL"):
                 at = candles[-1]["time"]
@@ -720,26 +937,43 @@ def build_chart(symbol: str, tf: str, view: str = "paper", fetch=None) -> dict |
                     at = next((c["time"] for c in reversed(candles) if c["time"] <= want), at)
                 markers.append({"time": at, "side": r.get("side"), "price": r.get("avg_price")})
     return {"symbol": sym, "tf": tf, "asof": asof, "source": source, "quote": quote, "candles": candles, "volume": vol,
-            "lines": [l for l in lines if l["price"]], "markers": markers, "ta": ta}
+            "lines": [l for l in lines if l["price"]], "markers": markers, "ta": ta, "live": live}
 
 
 def build_quote(sym: str) -> dict | None:
-    q = _read_path(DATA / "toss" / f"{sym}.quote.json") or {}
+    path = DATA / "toss" / f"{sym}.quote.json"
+    q = _read_path(path) or {}
     price = q.get("price")
-    if not price:
+    if not price or not (replay_running() or fresh(path, BOOK_FRESH_S)):
         return None
     d1 = (_read_path(DATA / "toss" / f"{sym}.json") or {}).get("d1") or []
     return {"last": price["last"], "ts": price.get("ts"), "prev_close": d1[-2][4] if len(d1) > 1 else None}
+
+
+def book_live(sym: str) -> bool:
+    """수집기가 방금 받은 실제 호가인가(추정·지난 호가는 아니다)."""
+    path = DATA / "orderbook" / f"{sym}.json"
+    return fresh(path, BOOK_FRESH_S) and not (_read_path(path) or {}).get("estimated")
 
 
 def build_book(symbol: str) -> dict | None:
     sym = valid_symbol(symbol)
     if not sym:
         return None
-    b = _read_path(DATA / "orderbook" / f"{sym}.json") or {"symbol": sym, "asks": [], "bids": [], "spread": None, "ts": None}
-    q = _read_path(DATA / "toss" / f"{sym}.quote.json") or {}
-    b["trades"] = (q.get("trades") or [])[:30]
-    b["note"] = b.get("note") if b.get("estimated") else "과거 시점 재현 중: 지난 호가는 제공되지 않습니다." if (DATA / "replay_active.json").exists() else None
+    empty = {"symbol": sym, "asks": [], "bids": [], "spread": None, "ts": None}
+    qpath = DATA / "toss" / f"{sym}.quote.json"
+    q = _read_path(qpath) or {}
+    if replay_running():
+        b = _read_path(DATA / "orderbook" / f"{sym}.json") or empty
+        b["status"] = "replay"
+        b["note"] = b.get("note") if b.get("estimated") else "과거 시점 재현 중: 지난 호가는 제공되지 않습니다."
+        b["trades"] = (q.get("trades") or [])[:30]
+    else:
+        live = book_live(sym)
+        b = (_read_path(DATA / "orderbook" / f"{sym}.json") or empty) if live else empty
+        b["status"] = "live" if live else "offline"
+        b["note"] = None if live else f"실시간 연결 안 됨: {offline_reason()}"
+        b["trades"] = (q.get("trades") or [])[:30] if fresh(qpath, BOOK_FRESH_S) else []
     b["quote"] = build_quote(sym)
     return b
 
@@ -795,10 +1029,10 @@ def build_journal(date: str | None) -> dict:
     # 매매가 없던 날도 엑셀이 저장돼 있거나 재현 중인 날이면 고를 수 있게 한다
     saved = [p.stem.rsplit("_", 1)[-1] for p in (DATA / "journal").glob("*.xlsx")]
     replay_day = (_read_path(DATA / "replay_active.json") or {}).get("ny_day")
-    dates = sorted({d for d in [*trade_journal.dates(), *saved, replay_day] if d and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)})
+    dates = sorted({d for d in [*trade_journal.dates(trade_journal.view_path()), *saved, replay_day] if d and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)})
     date = date if date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else (dates[-1] if dates else trade_journal.trade_date())
     keys = ("time_kst", "ticker", "side", "status", "qty", "price", "amount", "realized_pnl", "fee", "book", "reason")
-    return {"date": date, "dates": dates[-60:], "rows": [{k: r.get(k) for k in keys} for r in trade_journal.load(date)][-500:]}
+    return {"date": date, "dates": dates[-60:], "rows": [{k: r.get(k) for k in keys} for r in trade_journal.load(date, trade_journal.view_path())][-500:]}
 
 
 def build_status() -> dict:
@@ -811,7 +1045,7 @@ def build_status() -> dict:
     focus = _read_path(DATA / "focus.json") or {}
     return {"mode": mode, "mode_ko": mc["ko"], "mode_alloc": modes.alloc(mode), "stage": rs.get("stage"), "stage_ts": rs.get("ts"),
             "focus": focus.get("symbol"), "replay": (_read_path(DATA / "replay_active.json") or {}).get("cutoff_kst"),
-            "sim_time": (_read_path(DATA / "replay_active.json") or {}).get("sim_time"),
+            "sim_time": (_read_path(DATA / "replay_active.json") or {}).get("sim_time"), "replay_running": replay_running(),
             "replay_symbol": valid_symbol((_read_path(DATA / "replay_active.json") or {}).get("symbol")),
             "auto_start": bool((_read_path(DATA / "auto_start.json") or {}).get("enabled")),
             "common": mode_playbook.COMMON[mode], "stances": {i: mode_playbook.stance(mode, i) for i in mode_playbook.AGENT_IDS},
@@ -822,9 +1056,10 @@ def build_status() -> dict:
 
 def build_talk() -> list:
     rows = _read_path(DATA / "chat_log.json") or []
+    ids = {a["id"] for a in AGENTS + EXTRA_AGENTS + EXTERNAL_AGENTS}
     out = []
     for r in rows[-200:]:
-        if isinstance(r, dict) and str(r.get("agent", "")).zfill(2) in AGENT_BY_ID and r.get("ch") in ("trade", "dev"):
+        if isinstance(r, dict) and str(r.get("agent", "")).zfill(2) in ids and r.get("ch") in ("trade", "dev"):
             out.append({"agent": str(r["agent"]).zfill(2), "channel": r["ch"], "text": clip(r.get("text"), 400),
                         "to": r.get("to"), "ts": r.get("ts"), "run_id": r.get("run_id"), "kind": "talk"})
     return out
@@ -925,6 +1160,62 @@ def _read_json_file(path: Path):
         return None
 
 
+TIERS = {"normal": "NORMAL", "compress": "CONSERVE", "halt_clerical": "CORE_ONLY", "winddown": "WINDDOWN"}
+ROUTING_TASKS = ("corpus_macro", "hypothesis", "formalize", "verify_math", "report_ko", "red_team_claude", "red_team_gemini",
+                 "translate", "news-clerk", "calendar-clerk", "link-clerk")
+
+
+def routing_view(now: float | None = None) -> dict:
+    """작업별 공급자 사슬과 지금 맡을 곳. 저장된 값만 읽는다."""
+    now = now or time.time()
+    snap, health = llm_router.usage_snapshot(now), provider_health(now)
+    policy = llm_router.dynamic_routing_policy(snap)
+    down = {"gemini": not health["gemini_key"] or health["gemini_cool"], "antigravity": health["ag_resting"],
+            "codex": health["codex_blocked"], "claude": False}
+    tasks = []
+    for task in ROUTING_TASKS:
+        if task in handover.CHAINS:
+            chain = list(handover.CHAINS[task])
+            usable = [f for f in chain if not down[f] and not (f == "claude" and policy["halt_clerical"])]
+            active = usable[0] if usable else None
+        else:
+            raw = llm_router.CHAINS.get(task) or []
+            chain = [f"{f}:{t}" for f, t in raw]
+            usable = [f"{f}:{t}" for f, t in llm_router.apply_policy(task, raw, policy) if not down.get(f)]
+            active = usable[0] if usable else None
+        tasks.append({"task": task, "chain": chain, "active": active})
+    return {"tier": TIERS.get(policy["level"], policy["level"]), "effort_policy": policy["noncritical_effort"], "tasks": tasks}
+
+
+def roster_mix() -> dict:
+    providers, models = {}, {}
+    for a in roster_agents():
+        providers[a["provider"]] = providers.get(a["provider"], 0) + 1
+        models[a["model_label"]] = models.get(a["model_label"], 0) + 1
+    return {"providers": providers, "models": models}
+
+
+def fusion_specs() -> list[str]:
+    return ["Log-Odds Pooling: 정밀도 가중 로그오즈 합산",
+            f"JSD decay: 크기 × exp(-{belief_fusion.LAMBDA:g}·JSD), {belief_fusion.JSD_FLAG:g} 이상이면 자료 추가",
+            "Red-Team StressPenalty: 반증 페널티만큼 크기 축소",
+            f"Kelly VETO gate: 분수 켈리 상한 {belief_fusion.KELLY_CAP:g}, 우위 없으면 0 (한도·VETO 는 risk_calculator)"]
+
+
+def signal_preview(deployment: dict | None = None) -> dict:
+    """후보·차트 점수·국면. ANIP 믿음은 만들어 내지 않는다."""
+    dep = deployment or build_deployment()
+    scored = []
+    for path in sorted((DATA / "ta").glob("*.json")):
+        row = _read_path(path) or {}
+        sym, score = row.get("symbol"), row.get("score")
+        if isinstance(sym, str) and valid_symbol(sym) and isinstance(score, (int, float)) and not isinstance(score, bool):
+            scored.append({"symbol": sym, "score": score})
+    scored.sort(key=lambda x: (-x["score"], x["symbol"]))
+    return {"pod": dep["pod"], "regime": (_read_path(DATA / "market_meta.json") or {}).get("regime"),
+            "candidates": dep["candidates"], "top": scored[:6], "fusion": fusion_specs()}
+
+
 def build_telemetry() -> dict:
     bus = _read_json_file(DATA / "anip_bus" / "latest.json")
     tel = _read_json_file(DATA / "telemetry.json")
@@ -950,6 +1241,10 @@ def build_telemetry() -> dict:
     ub = ub if isinstance(ub, dict) else {}
     out["usage_board"] = {"ts": ub.get("ts"), "llm_families": ub.get("llm_families") if isinstance(ub.get("llm_families"), (dict, list)) else {},
                           "tools": read_usage()["tools"] if ub else []}
+    out["routing"] = routing_view()
+    out["eval_budget"] = {"used": agent_eval.used(), "limit": agent_eval.MAX_CALLS, "per_agent_cap": agent_eval.MAX_TASKS}
+    out["roster_mix"] = roster_mix()
+    out["signal_preview"] = signal_preview()
     return scrub_secrets(out)
 
 
@@ -1055,18 +1350,6 @@ def build_pods() -> dict:
     return scrub_secrets({"pods": pods, "current": current, "allocation": alloc, "coverage": coverage,
                           "broker": broker, "cme_exposure": cme,
                           "note": "포드 배분은 참고용 비중이며 주문 수량은 리스크 커널이 정합니다. 선물은 모의 장부만."})
-
-
-def build_co_dev() -> dict:
-    """AI 공동개발 현황(읽기 전용). 모듈이 없거나 읽지 못하면 빈 현황."""
-    try:
-        import ai_co_dev
-        out = ai_co_dev.public_status()
-        if not isinstance(out, dict):
-            raise TypeError
-    except Exception:  # noqa: BLE001 - 아직 없거나 깨져도 화면은 뜬다
-        out = {"running": False, "backlog": [], "progress": {"done": 0, "total": 0}, "recent_cycles": []}
-    return scrub_secrets(out)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1175,6 +1458,11 @@ class Handler(BaseHTTPRequestHandler):
             snap["talk"] = build_talk()
             snap["version"] = full_version()
             return self._json(200, snap, {"ETag": etag}, head_only)
+        if path == "/api/market_home":
+            return self._json(200, home_view.build_home(DATA, q.get("country", "all"), q.get("kind", "tamount"), q.get("duration", "realtime")), head_only=head_only)
+        if path == "/api/market_stock":
+            r = home_view.build_stock(DATA, q.get("symbol", ""))
+            return self._json(200 if r else 400, r or {"error": "bad_symbol"}, head_only=head_only)
         if path == "/api/tickers":
             return self._json(200, build_tickers(view), head_only=head_only)
         if path == "/api/chart":
@@ -1247,8 +1535,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, build_doctor(), head_only=head_only)
         if path == "/api/pods":
             return self._json(200, build_pods(), head_only=head_only)
-        if path == "/api/co_dev":
-            return self._json(200, build_co_dev(), head_only=head_only)
         if path == "/api/job":
             return self._json(200, web_control.job_status(), head_only=head_only)
         return self._json(404, {"error": "not_found"}, head_only=head_only)
@@ -1310,7 +1596,7 @@ class Handler(BaseHTTPRequestHandler):
         sym = valid_symbol(body.get("symbol"))
         if not sym:
             return self._json(400, {"error": "bad_symbol"})
-        known = {t["symbol"] for t in build_tickers(body.get("view", "paper"))["tickers"]} | modes.all_known_symbols()
+        known = {t["symbol"] for t in build_tickers(body.get("view", "paper"))["tickers"]} | modes.all_known_symbols() | home_view.known_symbols(DATA)
         if sym not in known:
             return self._json(400, {"error": "unknown_symbol"})
         prev = (_read_path(DATA / "focus.json") or {}).get("recent") or {}

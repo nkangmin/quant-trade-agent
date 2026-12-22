@@ -10,12 +10,13 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from client_comms import compose, disclaimer, header, section, status_tag  # noqa: E402
 
 STOP_PCT, TARGET_PCT, ALLOC = 0.007, 0.013, 0.10   # 손절 0.7%·목표 1.3%(손익비 1.86)·현금의 10%
 NOT_CALLED = "5분 재현은 흐름 확인용이라 LLM 토론을 돌리지 않음"
 # id → (상태, 이유). 상태: 실행 / 대행(코드) / 미호출
 ROLE_NOTES = {
-    "00": ("대행(코드)", "조율은 open5_replay.py 스크립트가 맡음. 라운드를 지휘하는 에이전트 세션은 열지 않음"),
+    "00": ("대행(코드)", "조율은 재현 코드(open5_replay.py)가 맡음. 라운드를 지휘하는 에이전트 세션은 열지 않음"),
     "01": ("미호출", NOT_CALLED + ". 실적·밸류 점수는 없음(5분 봉에는 펀더멘털 자료가 없음)"),
     "02": ("대행(코드)", "에이전트 대신 파이썬이 1분봉으로 VWAP·시가대비·거래량을 계산해 '근거 지표'에 넣음(점수화 안 함)"),
     "03": ("미호출", NOT_CALLED + ". 거시 판단 없음"),
@@ -64,6 +65,7 @@ def analyze(bars) -> dict:
 
 def risk_check(symbol: str, order: dict, equity: float, state: dict) -> dict:
     """실제 검증기를 부른다. 시장 국면은 저장된 값이 없으면 SIDEWAYS 로 가정하고 그렇게 표시한다."""
+    import modes
     import risk_calculator
     regime, assumed = "SIDEWAYS", True
     try:
@@ -74,7 +76,7 @@ def risk_check(symbol: str, order: dict, equity: float, state: dict) -> dict:
         pass
     market = {"regime": regime, "prices": {symbol: order["limit_price"]}, "earnings": {}}
     try:
-        v = risk_calculator.validate_orders({"orders": [order]}, state, market, mode="beast")
+        v = risk_calculator.validate_orders({"orders": [order]}, state, market, mode=modes.MODE)
     except Exception as e:  # 검증기를 못 불렀으면 통과로 꾸미지 않는다
         return {"verdict": "UNKNOWN", "violations": [f"검증기 호출 실패: {type(e).__name__}"], "regime": regime,
                 "regime_assumed": assumed}
@@ -85,33 +87,37 @@ def risk_check(symbol: str, order: dict, equity: float, state: dict) -> dict:
 def build_message(day: str, sym: str, fills: list[dict], ind: dict, risk: dict, roster: list[dict], sheet_name: str) -> str:
     buy = next((f for f in fills if f["side"] == "BUY"), None)
     sell = next((f for f in fills if f["side"] == "SELL"), None)
-    L = [f"📋 모의투자 5분 상세 보고 — {sym}",
-         f"주인님, 뉴욕 {day} 장 시작(09:30)부터 5분(1분봉 5개)을 재현한 결과입니다. 모의투자이며 실제 주문은 없습니다.", ""]
-    L.append("■ 한 투자")
+    trades = []
     if not buy:
-        L.append(f"· 매수 없음 — 18 검증이 {risk.get('verdict')} 라 주문하지 않았습니다(아래 위반 참고).")
-    if buy:
-        L.append(f"· 09:31 매수 {sym} {buy['qty']}주 @ {buy['px']:.2f} (약 ${buy['qty'] * buy['px']:.2f}) · 손절 {buy['stop']:.2f} · 목표 {buy['target']:.2f}")
-    if sell:
-        pnl = (sell["px"] - buy["px"]) * sell["qty"] if buy else 0
-        L.append(f"· 09:34 매도 {sym} {sell['qty']}주 @ {sell['px']:.2f} → 손익 {pnl:+.2f}달러 ({(sell['px'] / buy['px'] - 1) * 100:+.2f}%)" if buy else "")
-    L += ["", "■ 왜 이 투자를 했나 (정직하게)",
-          "· 이것은 전략 신호가 아니라 '화면·체결·보고 흐름을 점검하는 연습 매매'입니다. 규칙은 '둘째 봉에서 매수, 5분째 정리'입니다.",
-          "· 아래 지표는 그 시점에 파이썬이 1분봉으로 계산한 사실이며, 매수를 정당화하려고 만든 점수가 아닙니다.",
-          f"  - 시가 {ind['open']} → 마지막 {ind['last']} ({ind['chg_pct']:+.2f}%), 고저 {ind['low']}~{ind['high']} (변동폭 {ind['range_pct']}%)",
-          f"  - VWAP {ind['vwap']} · 마지막 가격은 VWAP {'위' if ind['above_vwap'] else '아래'}",
-          f"  - 첫 1분 거래량 {ind['first_bar_vol']:,} / 이후 평균 {ind['later_avg_vol']:,}" + (f" (약 {ind['vol_ratio']}배, 개장 직후 쏠림)" if ind["vol_ratio"] else ""),
-          "· 주문 크기: 현금의 10%, 손절 -0.7% / 목표 +1.3% (손익비 1.86). 한도에 걸리지 않게 설계했고 18 이 실제로 승인해야 체결했습니다.", "",
-          "■ 리스크 검증 (18 위험 수문장, 실제 코드 실행)",
-          f"· 판정: {risk.get('verdict')} · 국면 {risk.get('regime')}{' (저장된 값이 없어 가정)' if risk.get('regime_assumed') else ''}"]
-    for v in risk.get("violations") or []:
-        L.append(f"  - 위반: {v}")
-    L += ["", "■ 에이전트별 역할 (이름 · 한 일 / 안 한 이유)"]
-    for r in roster:
-        L.append(f"· {r['id']} {r['name']}({r['role']}) [{r['status']}] {r['reason']}")
-    L += ["", f"■ 첨부: {sheet_name} (투자내역서·근거지표·리스크검증·에이전트 시트)",
-          "※ 호가는 과거 호가를 수집하지 않아 1분봉 기반 추정입니다. 수익은 보장되지 않습니다."]
-    return "\n".join(x for x in L if x is not None)
+        trades.append(f"{status_tag('거부')} 매수 없음: 18 검증 판정 {risk.get('verdict')} 로 주문하지 않았습니다")
+    else:
+        trades.append(f"{status_tag('체결')} 09:31 매수 {sym} {buy['qty']}주 @ {buy['px']:.2f} (약 ${buy['qty'] * buy['px']:.2f})"
+                      f" · 손절 {buy['stop']:.2f} · 목표 {buy['target']:.2f}")
+    if sell and buy:
+        pnl = (sell["px"] - buy["px"]) * sell["qty"]
+        trades.append(f"{status_tag('체결')} 09:34 매도 {sym} {sell['qty']}주 @ {sell['px']:.2f} → 손익 {pnl:+.2f}달러 ({(sell['px'] / buy['px'] - 1) * 100:+.2f}%)")
+    approved = risk.get("verdict") == "APPROVED"
+    verdict = [f"{status_tag('승인' if approved else '거부')} 판정 {risk.get('verdict')} · 국면 {risk.get('regime')}"
+               f"{' (저장된 값이 없어 가정)' if risk.get('regime_assumed') else ''}"]
+    verdict += [f"위반: {v}" for v in risk.get("violations") or []]
+    return compose(
+        header(f"5분 재현 상세 보고 · {sym}", paper=True),
+        f"주인님, 뉴욕 {day} 개장(09:30)부터 5분(1분봉 5개)을 재현한 결과입니다. 모의 운용이며 실제 주문은 없습니다.",
+        section("리스크 검증 (18 위험 수문장, 실제 코드 실행)", *verdict),
+        section("집행 내역", *trades),
+        section("매매 근거 (사실 기준)",
+                "전략 신호가 아닌 화면·체결·보고 흐름 점검용 연습 매매입니다 (둘째 봉 매수, 5분째 정리)",
+                "아래 지표는 1분봉에서 계산한 사실이며 매수를 정당화하는 점수가 아닙니다",
+                f"시가 {ind['open']} → 마지막 {ind['last']} ({ind['chg_pct']:+.2f}%), 고저 {ind['low']}~{ind['high']} (변동폭 {ind['range_pct']}%)",
+                f"VWAP {ind['vwap']} · 마지막 가격은 VWAP {'위' if ind['above_vwap'] else '아래'}",
+                f"첫 1분 거래량 {ind['first_bar_vol']:,} / 이후 평균 {ind['later_avg_vol']:,}"
+                + (f" (약 {ind['vol_ratio']}배, 개장 직후 쏠림)" if ind["vol_ratio"] else ""),
+                "주문 크기: 현금의 10%, 손절 -0.7% / 목표 +1.3% (손익비 1.86), 18 승인 시에만 체결"),
+        section("에이전트별 역할 (이름 · 한 일 / 안 한 이유)",
+                *[f"{r['id']} {r['name']}({r['role']}) · {r['status']} · {r['reason']}" for r in roster]),
+        section("첨부", f"{sheet_name} (투자내역서·근거지표·리스크검증·에이전트 시트)"),
+        "※ 과거 호가는 수집하지 않아 1분봉 기반 추정입니다.",
+        disclaimer())
 
 
 def build_roster() -> list[dict]:
@@ -181,5 +187,6 @@ def send(day: str, sym: str, fills: list[dict], ind: dict, risk: dict, out_dir: 
     if fut_text:
         text += "\n\n" + fut_text
     parts = send_telegram.send_telegram(text)
-    info = send_telegram.send_document(path, f"📒 {sym} {day} 5분 모의투자 투자내역서")
+    info = send_telegram.send_document(path, compose(header("투자내역서", paper=True),
+                                                     f"주인님, {sym} {day} 5분 모의 운용 투자내역서를 올립니다."))
     return {"message_parts": parts, "file": path.name, "file_info": info, "sent_at": datetime.now().isoformat(timespec="seconds")}

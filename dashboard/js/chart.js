@@ -7,6 +7,7 @@ const STAGE_KO = { STAGE2_UP: "상승추세(2단계)", ABOVE_50: "50일선 위",
 const STRUCT_KO = { UPTREND: "고점·저점 상승", DOWNTREND: "고점·저점 하락", RANGE: "박스권" };
 const EDGE_KO = { VERIFIED: "과거 검증 통과", WEAK: "과거 검증 약함", UNPROVEN: "표본 부족(미검증)" };
 const TAG_KO = { held: "보유 중", closed: "투자했던 종목(현재 미보유)" };
+const LIVE_KO = { live: "실시간", delayed: "지연 시세", offline: "지난 데이터", replay: "과거 재현" };
 const SYMBOL = /^[A-Z][A-Z0-9.\-]{0,5}$/;
 
 export function createChart({ api, onSelect, isActive }) {
@@ -40,6 +41,7 @@ export function createChart({ api, onSelect, isActive }) {
     S.tickers = list || [];
     const listed = S.tickers.find((t) => t.symbol === S.sel);
     if (S.tickers.length && (!S.sel || (!listed && !S.manual))) { select(S.tickers[0].symbol, true); return; }
+    if (!S.sel) { select(prefs.get("qta_sym", null) || "QQQ", true); return; }   // 보유 종목이 없어도 실시간 차트·호가를 띄운다
     renderTickers();
   }
 
@@ -50,13 +52,13 @@ export function createChart({ api, onSelect, isActive }) {
     S.chart = LC().createChart($("chart"), { ...C.baseOptions(css), ...C.touchOptions(S.locked) });
     const hidden = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
     S.series.candle = S.chart.addCandlestickSeries({});
-    S.series.line = S.chart.addLineSeries({ color: "#0a84ff", lineWidth: 2 });
-    S.series.area = S.chart.addAreaSeries({ lineColor: "#0a84ff", topColor: "rgba(10,132,255,.35)", bottomColor: "rgba(10,132,255,0)" });
+    S.series.line = S.chart.addLineSeries({ lineWidth: 2 });
+    S.series.area = S.chart.addAreaSeries({});
     S.series.vol = S.chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
     S.chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     S.series.ma = C.MA.map(([, color]) => S.chart.addLineSeries({ color, lineWidth: 1, ...hidden }));
     S.series.ema = C.EMA.map(([, color]) => S.chart.addLineSeries({ color, lineWidth: 1, lineStyle: 2, ...hidden }));
-    S.series.bb = [0, 1, 2].map((i) => S.chart.addLineSeries({ color: i === 1 ? "rgba(142,142,147,.6)" : "rgba(94,92,230,.8)", lineWidth: 1, ...hidden }));
+    S.series.bb = [0, 1, 2].map((i) => S.chart.addLineSeries({ color: i === 1 ? "rgba(142,142,147,.6)" : "rgba(214,112,168,.8)", lineWidth: 1, ...hidden }));
     S.series.vwap = S.chart.addLineSeries({ color: "#ff375f", lineWidth: 1, lineStyle: 1, ...hidden });
     S.chart.subscribeCrosshairMove((p) => renderLegend(p && p.time !== undefined ? p.time : null));
     S.chart.subscribeClick((p) => {
@@ -76,6 +78,8 @@ export function createChart({ api, onSelect, isActive }) {
     if (!S.chart) return;
     const up = css("--up"), dn = css("--down");
     S.chart.applyOptions(C.baseOptions(css));
+    S.series.line.applyOptions({ color: css("--acc") });
+    S.series.area.applyOptions({ lineColor: css("--acc"), topColor: css("--acc-soft"), bottomColor: "rgba(0,0,0,0)" });
     S.series.candle.applyOptions({ upColor: up, downColor: dn, borderUpColor: up, borderDownColor: dn, wickUpColor: up, wickDownColor: dn });
     if (S.sub) { S.sub.chart.remove(); S.sub = null; }
     drawChart();
@@ -100,8 +104,8 @@ export function createChart({ api, onSelect, isActive }) {
     chart.timeScale().applyOptions({ visible: false });
     const opt = { lineWidth: 1, priceLineVisible: false };
     const s = S.opts.osc === "macd"
-      ? [chart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false }), chart.addLineSeries({ ...opt, color: "#0a84ff" }), chart.addLineSeries({ ...opt, color: "#ff9f0a" })]
-      : [chart.addLineSeries({ ...opt, color: "#0a84ff" }), chart.addLineSeries({ ...opt, color: "#ff9f0a" })];
+      ? [chart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false }), chart.addLineSeries({ ...opt, color: css("--acc") }), chart.addLineSeries({ ...opt, color: css("--warn") })]
+      : [chart.addLineSeries({ ...opt, color: css("--acc") }), chart.addLineSeries({ ...opt, color: css("--warn") })];
     if (S.opts.osc !== "macd") (S.opts.osc === "rsi" ? [70, 30] : [80, 20]).forEach((p) => s[0].createPriceLine({ price: p, color: "rgba(142,142,147,.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false }));
     S.sub = { chart, s, kind: S.opts.osc };
   }
@@ -155,7 +159,7 @@ export function createChart({ api, onSelect, isActive }) {
     }
     const series = mainSeries();
     if (S.opts.lv) {
-      const col = { avg: css("--chart-mine"), stop: "#ff9f0a", target: "#30d158", support: "#5e9cff", resistance: "#bf5af2" };
+      const col = { avg: css("--chart-mine"), stop: css("--warn"), target: css("--ok"), support: css("--dim"), resistance: "#d670a8" };
       (d.lines || []).forEach((l) => S.lines.push([series, series.createPriceLine({ price: l.price, color: col[l.kind] || "#888888", lineWidth: 1, lineStyle: l.kind === "support" || l.kind === "resistance" ? 2 : 0, axisLabelVisible: true, title: l.label })]));
     }
     [S.series.candle, S.series.line, S.series.area].forEach((s) => s.setMarkers([]));
@@ -195,7 +199,7 @@ export function createChart({ api, onSelect, isActive }) {
       const d = await api.get(`/api/chart?symbol=${encodeURIComponent(sym)}&tf=${tf}&view=${api.view()}`);
       if (!d || sym !== S.sel || tf !== S.tf) return;
       S.lastChartAt = Date.now();
-      const sig = JSON.stringify([d.symbol, d.tf, d.asof, d.candles.length, d.candles[d.candles.length - 1], d.lines, d.markers, d.quote]);
+      const sig = JSON.stringify([d.symbol, d.tf, d.asof, d.candles.length, d.candles[d.candles.length - 1], d.lines, d.markers, d.quote, d.live]);
       if (sig === S.sig) return;
       S.sig = sig; S.data = d;
       drawChart(); renderHead(); renderTa(); renderBook();
@@ -203,6 +207,7 @@ export function createChart({ api, onSelect, isActive }) {
   }
   function renderHead() {
     const d = S.data;
+    if (d && S.tf === "d" && d.candles.length && d.volume) { const k = d.candles[d.candles.length - 1]; S.day = { symbol: S.sel, open: k.open, high: k.high, low: k.low, volume: (d.volume[d.candles.length - 1] || {}).value }; }
     $("symName").textContent = S.sel || "-";
     $("symFull").textContent = S.names[S.sel] || "";
     const px = clear($("symPx"));
@@ -213,36 +218,53 @@ export function createChart({ api, onSelect, isActive }) {
       px.appendChild(document.createTextNode(fx(last)));
       px.appendChild(el("span", "num " + dir(ch), `  ${ch > 0 ? "▲" : ch < 0 ? "▼" : ""} ${(Math.abs(ch) * 100).toFixed(2)}%`));
     }
-    $("chartSrc").textContent = d && d.candles.length ? `${d.source || ""} · ${TF_KO[S.tf]} · 수집 ${(d.asof || "").slice(0, 19).replace("T", " ")}${C.INTRADAY.includes(S.tf) ? " · 시각은 한국시간" : ""}` : "";
+    const live = (d && d.live) || {}, state = LIVE_KO[live.state] || "";
+    const src = d && d.candles.length ? `${state} · ${d.source || ""} · ${TF_KO[S.tf]} · 수집 ${(d.asof || "").slice(0, 19).replace("T", " ")}${C.INTRADAY.includes(S.tf) ? " · 시각은 한국시간" : ""}` : state;
+    $("chartSrc").textContent = live.reason ? `${src} · 실시간 연결 안 됨: ${live.reason}` : src;
   }
   function renderBook() {
-    const bookEl = $("book"), keep = {};
-    bookEl.querySelectorAll("[data-sc]").forEach((n) => { keep[n.dataset.sc] = n.scrollTop; });
-    const root = clear(bookEl), b = S.book;
+    const bookEl = $("book"), tapeEl = $("tapeCard"), keep = {};
+    [bookEl, tapeEl].forEach((e) => e.querySelectorAll("[data-sc]").forEach((n) => { keep[n.dataset.sc] = n.scrollTop; }));
+    const root = clear(bookEl), side = clear(tapeEl), b = S.book;
+    const scroller = (cls, label) => { const n = el("div", cls); n.tabIndex = 0; n.dataset.sc = cls; n.setAttribute("role", "region"); n.setAttribute("aria-label", label); return n; };
+    const restore = () => [bookEl, tapeEl].forEach((e) => e.querySelectorAll("[data-sc]").forEach((n) => {
+      n.scrollTop = n.dataset.sc in keep ? keep[n.dataset.sc] : n.dataset.sc === "ladder" ? (n.scrollHeight - n.clientHeight) / 2 : 0;
+    }));
     root.appendChild(add(el("h3"), el("span", null, "호가"), el("span", "num", b && b.spread != null ? `스프레드 ${fx(b.spread)}` : "")));
-    if (!b || (!b.asks.length && !b.bids.length)) { root.appendChild(el("p", "none", (b && b.note) || "호가를 받는 중입니다.")); if (!b || !(b.trades || []).length) return; }
+    side.appendChild(add(el("h3"), el("span", null, "체결"), el("span", null, "한국시간")));
+    if (!b || (!b.asks.length && !b.bids.length)) {
+      root.appendChild(el("p", "none", (b && b.note) || "호가를 받는 중입니다."));
+      if (!b || !(b.trades || []).length) { side.appendChild(el("p", "none", "체결 내역이 없습니다.")); return; }
+    }
+    const q = b.quote || (S.data && S.data.quote), prev = q && q.prev_close;
     const max = Math.max(1, ...b.asks.map((x) => x.volume), ...b.bids.map((x) => x.volume));
+    const rate = (price) => { const r = prev ? price / prev - 1 : 0; return el("span", "r num " + dir(r), prev ? `${r > 0 ? "+" : ""}${(r * 100).toFixed(2)}%` : ""); };
     const row = (x, cls) => {
       const bar = el("i", "lv"); bar.style.width = Math.max(2, (x.volume / max) * 100) + "%";
-      return add(el("div", "bk " + cls), bar, el("span", "p num", fx(x.price)), el("span", "v num", fx(x.volume, 0)));
+      const qty = add(el("span", "q num"), bar, el("span", null, fx(x.volume, 0)));
+      const price = add(el("span", "p num"), el("b", null, fx(x.price)), rate(x.price));
+      return add(el("div", "bk " + cls), cls === "ask" ? qty : el("span", "q"), price, cls === "bid" ? qty : el("span", "q"));
     };
-    const scroller = (cls, label) => { const n = el("div", cls); n.tabIndex = 0; n.dataset.sc = cls; n.setAttribute("role", "region"); n.setAttribute("aria-label", label); return n; };
     if (b.estimated && b.note) root.appendChild(el("p", "none", `${b.note}${b.ts ? " · 기준 " + String(b.ts).slice(0, 19).replace("T", " ") + " KST" : ""}`));
-    const asks = scroller("asks", "매도 호가 잔량"); b.asks.slice(0, 10).reverse().forEach((x) => asks.appendChild(row(x, "ask")));
-    const q = b.quote || (S.data && S.data.quote);
-    const bids = scroller("bids", "매수 호가 잔량"); b.bids.slice(0, 10).forEach((x) => bids.appendChild(row(x, "bid")));
-    add(root, asks, add(el("div", "mid num"), el("span", null, "현재가"), el("span", null, q ? fx(q.last) : "-")), bids);
+    const ladder = scroller("ladder", "호가 잔량");
+    b.asks.slice(0, 10).reverse().forEach((x) => ladder.appendChild(row(x, "ask")));
+    b.bids.slice(0, 10).forEach((x) => ladder.appendChild(row(x, "bid")));
+    root.appendChild(ladder);
     const sa = b.asks.reduce((s, x) => s + x.volume, 0), sb = b.bids.reduce((s, x) => s + x.volume, 0);
-    if (sa + sb > 0) root.appendChild(el("p", "imb num", `매수 잔량 ${(sb / (sa + sb) * 100).toFixed(0)}% · 매도 잔량 ${(sa / (sa + sb) * 100).toFixed(0)}%`));
-    root.appendChild(add(el("h3"), el("span", null, "체결"), el("span", null, "한국시간")));
+    if (sa + sb > 0) root.appendChild(add(el("div", "totals num"), el("span", "down", fx(sa, 0)), el("span", null, `매수 잔량 ${(sb / (sa + sb) * 100).toFixed(0)}%`), el("span", "up", fx(sb, 0))));
+    const day = S.day && S.day.symbol === S.sel ? S.day : null;
+    const stats = el("dl", "daystats num");
+    [["현재가", q ? fx(q.last) : "-"], ["전일 종가", prev ? fx(prev) : "-"], ["시작", day ? fx(day.open) : "-"], ["최고", day ? fx(day.high) : "-"], ["최저", day ? fx(day.low) : "-"], ["거래량", day ? fx(day.volume, 0) : "-"]]
+      .forEach(([k, v]) => add(stats, el("dt", null, k), el("dd", null, v)));
+    side.appendChild(stats);
     const tape = scroller("tape", "체결 내역");
     (b.trades || []).forEach((t, i, all) => {
       const older = all[i + 1];
       tape.appendChild(add(el("div", "tr num"), el("span", null, String(t.ts).slice(11, 19)), el("span", older ? dir(t.price - older.price) : "flat", fx(t.price)), el("span", "v", fx(t.volume, 0))));
     });
     if (!tape.firstChild) tape.appendChild(el("p", "none", "체결 내역이 없습니다."));
-    root.appendChild(tape);
-    root.querySelectorAll("[data-sc]").forEach((n) => { n.scrollTop = n.dataset.sc in keep ? keep[n.dataset.sc] : n.dataset.sc === "asks" ? n.scrollHeight : 0; });
+    side.appendChild(tape);
+    restore();
   }
   function renderMicro() {
     const box = clear($("micro")), m = S.micro;
@@ -305,7 +327,7 @@ export function createChart({ api, onSelect, isActive }) {
     loadChart(); loadBook(); sendFocus();
     if (!silent && onSelect) onSelect(sym);
   }
-  function open(sym) { S.manual = true; select(sym); }
+  function open(sym) { S.manual = true; select(sym); if (S.sel === sym) prefs.set("qta_sym", sym); }
   function setTf(tf) {
     S.tf = tf; S.sig = null;
     $("tfGroup").querySelectorAll("button[data-tf]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.tf === tf)));

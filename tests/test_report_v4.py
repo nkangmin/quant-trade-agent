@@ -81,8 +81,7 @@ def test_class_share_ticker():
     assert not news_feed.TICKER_OK.match("BRK-") and not news_feed.TICKER_OK.match("^VIX")
 
 
-def test_winddown_sells_carried_over_beast():
+def test_winddown_does_not_force_flatten_old_beast():
     pos = {"mode": "beast", "qty": 1, "avg_price": 100, "stop_loss": 90, "opened": "2026-12-15"}
-    assert "이월" in winddown.reason(pos, 98, date(2026, 12, 16))
-    assert winddown.reason({**pos, "opened": "2026-12-16"}, 98, date(2026, 12, 16)) is None
-    assert winddown.reason({**pos, "mode": "long"}, 98, date(2026, 12, 16)) is None
+    assert winddown.reason(pos, 98, date(2026, 12, 16)) is None
+    assert winddown.reason(pos, 89) == "손절"

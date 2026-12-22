@@ -1,4 +1,4 @@
-"""코덱스(OpenAI, 무료 요금제) 백오피스: 뉴스 제목 옮겨 적기·게시글 제목·일정표·원문 링크 찾기 같은 서류작업만.
+"""코덱스(OpenAI, 무료 요금제) 백오피스: 가장 쉬운 서류작업 두 가지(일정표 옮겨 적기·원문 링크 찾기)만.
 
   python scripts/codex_team.py            (보통은 antigravity_team.py collect → handover.backoffice 가 부른다)
 
@@ -6,7 +6,7 @@
 - 보내는 것은 공개 종목코드·기간뿐이다. 장부·계좌·키·전략·프로젝트 파일은 보내지 않는다.
 - 터미널·파일·플러그인 도구는 모두 끄고 웹 검색만 켠다. 프로젝트 밖 빈 폴더, 낮은 추론 단계, 환경변수의 키는 넘기지 않는다.
 - 의견은 받지 않고, 없는 페이지(404)와 사이트 첫 화면뿐인 링크는 버린다. 자료는 참고용이며 매매 근거가 아니다.
-- 3시간에 한 번. 무료 한도 오류가 나면 그날은 쉬고 Claude 서류직원(22~25)에게 넘긴다. 결제하지 않는다.
+- 3시간에 한 번. 코덱스가 없거나 무료 한도 오류가 나면 Claude 서류직원(22~25)에게 넘긴다. 결제하지 않는다.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from common import DATA, load_json, save_json  # noqa: E402
 BUNDLED = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 SANDBOX = Path.home() / "Library" / "Caches" / "qta-codex"
 MIN_GAP = 3 * 3600
+ROLES = ("calendar-clerk", "link-clerk")
 OFF = ("shell_tool", "unified_exec", "plugins", "apps", "browser_use", "browser_use_external", "browser_use_full_cdp_access",
        "computer_use", "image_generation", "hooks", "multi_agent", "goals", "skill_search")
 LIMIT = re.compile(r"usage limit|rate limit|not logged in|unauthorized|quota", re.I)
@@ -55,7 +56,8 @@ def real_links(items: list[dict]) -> list[dict]:
     return [{**i, "url": i["url"] if urlparse(i.get("url") or "").path.strip("/") else ""} for i in items]
 
 
-def clerks(cutoff: str | None = None, runner=subprocess.run, exe: str | None = None, now: float | None = None) -> dict:
+def clerks(cutoff: str | None = None, runner=subprocess.run, exe: str | None = None, now: float | None = None,
+           save: bool = True) -> dict:
     now = now or time.time()
     state = load_json(book(), {}) or {}
     today = date.fromtimestamp(now).isoformat()
@@ -72,7 +74,7 @@ def clerks(cutoff: str | None = None, runner=subprocess.run, exe: str | None = N
     env["PATH"] = "/usr/bin:/bin"
     start, end = ag.window(cutoff)
     items, quota = [], False
-    for job in ag.assignments():
+    for job in [j for j in ag.assignments() if j["role"] in ROLES]:
         out = SANDBOX / f"{job['role']}.txt"
         out.unlink(missing_ok=True)
         prompt = ag.prompt_for(job["role"], job["symbols"], start, end, job["focus"])
@@ -89,6 +91,8 @@ def clerks(cutoff: str | None = None, runner=subprocess.run, exe: str | None = N
             break
         items += [{**i, "src": "CX:" + i["src"][3:]} for i in real_links(got)]
     items = ag.drop_dead_links([i for i in items if i["scout"] != "link-clerk" or i["url"]])
+    if not save:
+        return {"ok": bool(items), "rows": items, "quota": quota, "by": "codex"}
     return {"ok": bool(items), "items": ag.merge(items, end) if items else 0, "quota": quota, "by": "codex"}
 
 

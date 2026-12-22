@@ -97,7 +97,7 @@ def test_html_escape_xlsx_telegram_no_nan():
     assert "<script>" not in h and "&lt;script&gt;" in h
     assert "http://" not in h and "https://" not in h
     tg = ir.render_telegram(d)
-    assert len(tg.splitlines()) <= 10
+    assert 10 <= len(tg.splitlines()) <= 14 and "주인님" in tg and "TCA" in tg and "평가일" in tg
     assert not re.search(r"\bnan\b|\binf\b", ir.render_markdown(d) + tg, re.I)
 
 
@@ -120,3 +120,17 @@ def test_missing_inputs_graceful_and_period():
     md = ir.render_period_markdown(w)
     assert "전환" in md and "BEAR_CRASH 20%" in md
     assert "&lt;b&gt;" in ir.render_period_html(ir.build_monthly_letter("d<b>", nav))
+
+
+def test_tear_sheet_masthead_kpis_timeline_and_brief_items():
+    nav, state, trades, bm, tel, anip = inputs(30)
+    rows = [{"date": "2026-02-01", "regime_posterior": {"BULL": 0.6, "SIDEWAYS": 0.4}}, {"date": "2026-02-02", "regime_posterior": {"BULL": 0.5, "SIDEWAYS": 0.5}}]
+    d = ir.build_daily("2026-03-10", state, nav, trades, bm, tel, anip, extras={"pod": "micro", "regime_history": rows, "tca_rows": [{"total_tca_bps": 3.0}]})
+    assert d["regime_rows"] == [["2026-02-01", "BULL", 0.6]]      # 균등 확률(모름)은 제외
+    h, tg = ir.render_html(d), ir.render_telegram(d)
+    assert "대외비 · 주인님 전용" in h and "평가일 2026-03-10" in h and h.count('<div class="kpi') - h.count('<div class="kpis') == 8
+    assert "일별 국면 타임라인" in h and h.count("<svg") == 4 and "단타" in tg and "평균 3.0bps (1건 누적)" in tg
+    empty = ir.render_html(ir.build_daily("2026-03-10", {}, [], None, None))
+    assert empty.count("<svg") == 0 and ir.NA_PREOP in empty and ir.NA_MISSING in empty
+    halted = ir.build_daily("2026-03-10", {"emergency_halt": True}, nav)
+    assert len(ir.render_telegram(halted).splitlines()) == 11 and "비상 정지" in ir.render_telegram(halted)

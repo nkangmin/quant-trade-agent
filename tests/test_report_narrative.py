@@ -167,7 +167,9 @@ def test_deliver_sends_summary_and_attachments_by_close_day(tmp_path, monkeypatc
     f = ir.deliver("2026-12-04", True, texts.append, doc_fn=lambda p, c="": docs.append(Path(p).name), outdir=out)       # 금요일
     names = sorted(Path(x).name for x in f)
     assert names == sorted(["2026-12-04_daily.md", "2026-12-04_daily.html", "2026-12-04_daily.xlsx", "2026-12-04_weekly.md", "2026-12-04_weekly.html"])
-    assert len(texts) == 1 and len(texts[0].splitlines()) <= 10 and "주간 메모" in texts[0]
+    assert len(texts) == 2 and len(texts[0].splitlines()) <= 14 and "주간 메모" in texts[0]
+    for x in ("주인님", "기간 수익률", "MDD", "연율 변동성", "국면 전환", "표본 경고", "수익을 보장하지 않습니다"):
+        assert x in texts[1]
     assert sorted(docs) == ["2026-12-04_daily.html", "2026-12-04_daily.xlsx", "2026-12-04_weekly.html"]
     texts.clear(), docs.clear()
     f = ir.deliver("2026-12-31", True, texts.append, doc_fn=lambda p, c="": docs.append(Path(p).name), outdir=out)
