@@ -310,15 +310,24 @@ Promise.all([import("./js/api.js"), import("./js/store.js"), import("./js/ui.js"
   async function boot() {
     const me = await api.get("/api/me");
     if (!me) { showLogin("서버에 연결할 수 없습니다."); return; }
-    if (!me.has_admin) $("loginSub").textContent = "관리자 계정이 아직 없습니다. 터미널에서 python scripts/dashboard_auth.py add 아이디 를 실행하세요.";
+    if (!me.has_admin) {   // 처음 한 번: 이 맥에서 본인 아이디·비밀번호를 만든다
+      store.setupMode = true;
+      $("loginSub").textContent = "처음 설정입니다. 사용할 아이디와 비밀번호(12자 이상)를 정하세요. 이 맥에서만 만들 수 있습니다.";
+      $("lgPw2Row").hidden = false; $("lgPw2").required = true; $("lgPw").autocomplete = "new-password"; $("loginBtn").textContent = "계정 만들기";
+    }
     if (me.user) startApp(); else showLogin();
   }
   $("loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("loginErr").textContent = ""; $("loginBtn").disabled = true;
-    const r = await api.post("/api/login", { user: $("lgUser").value, password: $("lgPw").value });
+    $("loginErr").textContent = "";
+    if (store.setupMode && $("lgPw").value !== $("lgPw2").value) { $("loginErr").textContent = "비밀번호 확인이 다릅니다."; return; }
+    $("loginBtn").disabled = true;
+    const r = await api.post(store.setupMode ? "/api/setup" : "/api/login", { user: $("lgUser").value, password: $("lgPw").value });
     $("loginBtn").disabled = false;
-    if (r.status === 200) { $("lgPw").value = ""; startApp(); }
+    if (r.status === 200) { $("lgPw").value = ""; $("lgPw2").value = ""; store.setupMode = false; startApp(); }
+    else if (store.setupMode && r.status === 400) $("loginErr").textContent = (r.body && r.body.message) || "아이디 또는 비밀번호 형식이 맞지 않습니다.";
+    else if (store.setupMode && r.status === 403) $("loginErr").textContent = "계정은 이 맥에서(127.0.0.1) 접속해 만들어야 합니다.";
+    else if (store.setupMode && r.status === 409) { store.setupMode = false; location.reload(); }
     else if (r.status === 429) $("loginErr").textContent = `시도가 너무 많습니다. ${Math.ceil(((r.body && r.body.retry_after) || 900) / 60)}분 뒤에 다시 하세요.`;
     else if (r.status === 503) $("loginErr").textContent = "관리자 계정이 없습니다. 터미널에서 먼저 만드세요.";
     else if (r.status === 0) $("loginErr").textContent = "서버에 연결할 수 없습니다.";

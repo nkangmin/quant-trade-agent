@@ -54,7 +54,8 @@
 
 1. https://tailscale.com/download 에서 앱 설치 → 로그인.
 2. 관리 화면 https://login.tailscale.com/admin/dns 에서 **MagicDNS** 와 **HTTPS Certificates** 를 켭니다.
-3. 대시보드 관리자 계정(최대 2개): `.venv/bin/python scripts/dashboard_auth.py add 아이디` (비밀번호 12자 이상).
+3. 대시보드 관리자 계정(최대 2개): 처음 `http://127.0.0.1:8501` 을 **이 컴퓨터에서** 열면 "처음 설정" 화면이 나옵니다. 본인이 정한 아이디·비밀번호(12자 이상)를 입력하세요. 계정은 이 컴퓨터의 `data/` 에만 해시로 저장되고 GitHub 에는 올라가지 않습니다. 터미널로 만들 때는 `.venv/bin/python scripts/dashboard_auth.py add 아이디`.
+   (계정이 하나도 없을 때, 프록시를 거치지 않은 이 컴퓨터의 접속에서만 만들 수 있습니다. 두 번째 계정은 터미널로 추가합니다.)
 4. 도메인 연결: `.venv/bin/python scripts/domain_setup.py` → `https://quant-trade-agent.<테일넷>.ts.net` 가 만들어집니다. 해제는 `--off`.
 5. 폰에도 Tailscale 앱을 설치해 같은 계정으로 로그인하면 그 주소로 접속됩니다. 다른 사람은 Tailscale `Share` 로 초대합니다.
 6. **Funnel 은 켜지 마세요.** 공개 인터넷에 열려 시작·청산 버튼이 노출됩니다.

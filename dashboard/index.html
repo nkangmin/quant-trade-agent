@@ -32,6 +32,10 @@
     <input id="lgUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     <label for="lgPw">비밀번호</label>
     <input id="lgPw" name="password" type="password" autocomplete="current-password" required>
+    <div id="lgPw2Row" hidden>
+      <label for="lgPw2">비밀번호 확인</label>
+      <input id="lgPw2" name="password2" type="password" autocomplete="new-password">
+    </div>
     <p class="login-err" id="loginErr" role="alert"></p>
     <button type="submit" class="primary" id="loginBtn">로그인</button>
   </form>

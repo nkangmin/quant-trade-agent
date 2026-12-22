@@ -337,3 +337,19 @@ def test_live_mode_blocks_web_resume_rehearsal_and_hides_keys(monkeypatch):
     assert routes._paper_mode() is False
     keys = {"TOSS_CLIENT_ID": "a", "TELEGRAM_BOT_TOKEN": "b", "GEMINI_API_KEY": "c", "PATH": "/bin", "PAPER_TRADING": "False"}
     assert services.web_env(keys) == {"PATH": "/bin", "PAPER_TRADING": "False"}
+
+
+def test_first_run_setup_creates_admin_once_and_only_locally(data_dir):  # noqa: F811
+    path = data_dir / "fresh_accounts.json"
+    port, stop = serve(web.create_app(admins_path=path))
+    try:
+        assert call(port, "POST", "/api/setup", {"user": "me", "password": "short"})[0] == 400
+        assert call(port, "POST", "/api/setup", {"user": "owner1", "password": "a-long-pass-123"},
+                    headers={"X-Forwarded-For": "100.64.0.9"})[0] == 403          # 프록시를 거치면 거부
+        assert not path.exists()
+        st, hd, js = call(port, "POST", "/api/setup", {"user": "Owner1", "password": "a-long-pass-123"})
+        assert st == 200 and js["user"] == "owner1" and "set-cookie" in hd
+        assert call(port, "POST", "/api/setup", {"user": "other1", "password": "another-pass-456"})[0] == 409   # 두 번째는 거부
+        assert call(port, "POST", "/api/login", {"user": "owner1", "password": "a-long-pass-123"})[0] == 200
+    finally:
+        stop()
