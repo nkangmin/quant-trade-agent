@@ -42,3 +42,22 @@ def test_refresh_runs_only_when_stale(tmp_path, monkeypatch):
     assert ub.refresh_if_stale(now=10_000, start=lambda f: f()) and ran == [1]
     (tmp_path / "b.json").write_text(json.dumps({"ts": 10_000}))
     assert not ub.refresh_if_stale(now=10_030, start=lambda f: f())
+
+
+def test_gemini_window_counts_calls_against_daily_limit(monkeypatch, tmp_path):
+    import usage
+    import usage_board
+    monkeypatch.setattr(usage, "DATA", tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("GEMINI_DAILY_CALL_LIMIT", "10")
+    for _ in range(4):
+        usage.note_gemini_call(1_800_000_000)
+    w = usage_board.ask_gemini(now=1_800_000_000)
+    assert len(w) == 1 and w[0]["used"] == 40 and w[0]["left"] == 60 and w[0]["resets"] > 1_800_000_000
+
+
+def test_gemini_window_empty_without_key(monkeypatch):
+    import gemini_client
+    import usage_board
+    monkeypatch.setattr(gemini_client, "api_key", lambda: None)
+    assert usage_board.ask_gemini() == []

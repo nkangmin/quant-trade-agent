@@ -58,6 +58,15 @@ def thinking_config(tier: str) -> dict:
     return {"thinkingBudget": THINKING_BUDGET["pro" if tier == "pro" else "flash"]}
 
 
+def _note_call() -> None:
+    """실제 호출 1회를 일일 카운터에 올린다(대시보드 사용량용). 실패해도 호출을 막지 않는다."""
+    try:
+        import usage
+        usage.note_gemini_call()
+    except Exception:       # noqa: BLE001
+        pass
+
+
 def generate(prompt: str, tier: str = "flash", json_mode: bool = True, http=None, max_tokens: int = 1024, temperature: float = 0.0,
              system_instruction: str | None = None, retry: bool = True) -> str:
     """텍스트를 돌려준다. 실패하면 GeminiError(kind). 키는 URL 이 아닌 헤더로 보낸다."""
@@ -72,7 +81,8 @@ def generate(prompt: str, tier: str = "flash", json_mode: bool = True, http=None
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
     body["generationConfig"]["thinkingConfig"] = thinking_config(tier)
-    if http is None:
+    real_call = http is None
+    if real_call:
         import requests
         http = requests.post
     read_timeout = max(TIMEOUT, PRO_TIMEOUT) if tier == "pro" else TIMEOUT
@@ -94,6 +104,8 @@ def generate(prompt: str, tier: str = "flash", json_mode: bool = True, http=None
                 raise GeminiError(f"요청 실패: {type(e).__name__}", kind)
 
     r = post()
+    if real_call:
+        _note_call()
     if getattr(r, "status_code", 200) == 400 and retry:   # thinkingConfig 를 모르는 모델
         del body["generationConfig"]["thinkingConfig"]
         r = post()

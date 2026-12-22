@@ -193,7 +193,19 @@ def ask_codex(popen=subprocess.Popen, timeout: float = 25) -> list[dict]:
         p.terminate()
 
 
+def ask_gemini(now: float | None = None) -> list[dict]:
+    """Gemini API 는 남은 양을 알려 주지 않아, 이 프로그램이 센 오늘 호출 수를 일일 한도(GEMINI_DAILY_CALL_LIMIT)에 견준다."""
+    import gemini_client
+    import usage
+    if not gemini_client.available():
+        return []
+    now = now or time.time()
+    used = usage.gemini_calls_today(now) / usage.gemini_daily_limit() * 100
+    return [window("일일 호출(자체 집계)", used, usage._next_kst_midnight(now))]
+
+
 TOOLS = (("claude", "Claude Code", "투자팀 담당", ask_claude),
+         ("gemini", "Gemini API", "분석·번역 보조", ask_gemini),
          ("antigravity", "안티그래비티", "번역 담당", ask_antigravity),
          ("codex", "코덱스", "백오피스 담당 (무료)", ask_codex))
 
