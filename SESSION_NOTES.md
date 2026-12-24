@@ -287,3 +287,10 @@ OPEN_RISKS/NEXT:
 ## 2026-12-25 05시 V17 주기
 - DML 소표본(<2000) 플래그, credit_lead 통과 차단(게이트 강화). 신규 시험 없음. 외부 채점 S2 21.5/30 그대로(통과 후보 0).
 - 미검증·남음: forward_tracker 2일차 미실행, credit_lead_tier_a.json 미재생성.
+- 12-25 V17-문턱: 코드 변경·새 시험 없음. 장부 시행 361 기준 DSR 0.95 필요 순 초과 샤프(정규 근사) 5년 2.06 / 10년 1.45 / 20년 1.03. 2016 통과+1 xfail, publish --check 통과, 원장 정상. 전체 채점 91.5(S2 21.5).
+- 12-25 05:4x 검증만: 2016 passed+1 xfail, publish --check 통과, 원장 1건 정상. 신규 시험·코드 변경 없음. forward 2일차는 07:05 KST 이후.
+- 12-25 05:45 KST verify-only: 2016 passed +1 xfail, publish --check ok, full score 91.5 (S2 21.5, S5 9.0; external 89.0 = --fast pytest skip). S5 needs no code fix. No new trial (none with a mechanism able to clear the S2 gate). forward_tracker day 2 after 07:05 KST.
+- 12-25 05:55 KST verify-only: 2016 passed +1 xfail, publish --check ok, ledger ok(1), 점수 91.5(S2 21.5). 새 시험·코드 변경 없음. 반복 verify-only 는 값이 없음: forward_tracker 2일차는 07:05 KST 이후
+- 12-25 06시 V17-검증: 코드 변경·새 시험 없음. 2016 통과+1 xfail, publish --check 통과, 채점 91.5(S2 21.5), 원장 1건 정상. 모의 체결가의 지정가 초과는 비용 보수 쪽이라 유지(주인님 결정 대기). 2일차 기록은 07:05 KST 이후.
+- 12-25 06:10 V17: 전체 2016 통과+1 xfail, publish --check 통과, 성적 91.5(S2 21.5). 노트의 "UNKNOWN 뒤 중단·멱등 키 날짜" 테스트 공백은 이미 테스트가 있어 해소됨. 코드 변경·새 시험 없음.
+- 12-25 06:15 KST: credit_lead_tier_a.json 재생성(theta -0.0251→-0.0412, 판정 불변 pass=false). 2016 통과+1 xfail, publish --check 통과, 원장 1건. 새 시험 없음. forward 2일차는 07:05 KST 이후.
