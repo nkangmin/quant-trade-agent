@@ -274,3 +274,5 @@ OPEN_RISKS/NEXT:
 - 외부 점수 91.5 (pytest 2003 통과, 1 xfail). S2 관문 미달 유지, 새 시행 없음.
 - DML 귀무 모의: phi=0.95 오탐률 n=600 0.081, n=2000 0.054. 스튜던트화는 개선 없음, 코드 유지.
 - 대시보드 전 탭 1440/390 점검, 보라 로고색 1건 수정.
+
+- 12-25 04:35 H0041(CEF1) CEF NAV discount reversion REJECTED: primary Z252 active Sharpe 0.31 / 2x cost -0.23; pre-declared non-primary LEVEL 0.81 / 0.58 (survivorship-biased universe, not a pass); do not retune or swap primary. pytest 2006 passed, publish --check PASS, opus review: no result-changing defect.
