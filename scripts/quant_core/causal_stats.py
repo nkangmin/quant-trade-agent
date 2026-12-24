@@ -112,6 +112,10 @@ def convergent_cross_mapping(x, y, E: int = 3, tau: int = 1, lib_sizes=None,
 
 
 # ---------- Double machine learning ----------
+# 귀무 모의(M=1000, phi=0.95)에서 p<=.05 기각률: n=600 8.1%, n=2000 5.4%
+DML_MIN_N = 2000
+
+
 def _ridge_predict(X_tr, t_tr, X_te, lam):
     mu, sd = X_tr.mean(axis=0), X_tr.std(axis=0)
     sd = np.where(sd > 0, sd, 1.0)
@@ -141,6 +145,7 @@ def dml_partial_linear(y, d, X, n_folds: int = 5, gap: int = 5, lam: float = 1.0
     한계: 지속 계열에서 ci95 는 좁게 나온다. 이동 폭 제외(20) 때문에 n 이 작으면 p 하한이 커진다(보수적).
     """
     y, d = _vec(y), _vec(d)
+    n_input = y.size  # 아래에서 시차만큼 잘리기 전 길이
     X = np.asarray(X, dtype=float)
     if X.ndim == 1:
         X = X[:, None]
@@ -184,7 +189,8 @@ def dml_partial_linear(y, d, X, n_folds: int = 5, gap: int = 5, lam: float = 1.0
     se = math.sqrt(max(S, 0.0) / psi.size) / J
     p = _shift_p(abs(float(v @ u)), [abs(float(np.roll(v, k) @ u)) for k in _shifts(v.size, 20)])
     return {"theta": theta, "se": se, "ci95": (theta - 1.96 * se, theta + 1.96 * se),
-            "p": p, "n": int(v.size), "u": u, "v": v}
+            "p": p, "n": int(v.size), "u": u, "v": v,
+            "small_sample": bool(n_input < DML_MIN_N)}
 
 
 # ---------- Stochastic volatility particle filter ----------

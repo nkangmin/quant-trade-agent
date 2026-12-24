@@ -141,3 +141,10 @@ def test_past_center_ignores_future_rows():
     y[30:] += 1e3
     for h in (1, 3):
         assert np.array_equal(_past_center(x, h)[:30], _past_center(y, h)[:30])
+
+
+def test_dml_flags_small_sample():
+    g = np.random.default_rng(1)
+    for n, small in ((cs.DML_MIN_N - 1, True), (cs.DML_MIN_N, False)):
+        res = cs.dml_partial_linear(g.normal(size=n), g.normal(size=n), g.normal(size=n))
+        assert res["small_sample"] is small

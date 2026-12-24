@@ -30,7 +30,8 @@ def estimate(df: pd.DataFrame) -> dict:
     res = dml_partial_linear(df["y"].to_numpy(), df["d"].to_numpy(),
                              df[["r1", "r5", "r21", "vol"]].to_numpy(), gap=H + 1, lags=0, label_horizon=H)
     return {"theta": round(res["theta"], 4), "se": round(res["se"], 4),
-            "p_two_sided": round(res["p"], 4), "n": res["n"]}
+            "p_two_sided": round(res["p"], 4), "n": res["n"],
+            "small_sample": res["small_sample"]}
 
 
 def main() -> int:
@@ -40,7 +41,7 @@ def main() -> int:
     credit = (1 + px["HYG"].pct_change() - px["IEF"].pct_change()).fillna(1).cumprod()
     fwd = estimate(frame(credit, px["SPY"]))
     rev = estimate(frame(px["SPY"], credit))
-    ok = fwd["theta"] > 1.645 * fwd["se"] and fwd["p_two_sided"] / 2 <= 0.05 and not (rev["p_two_sided"] <= fwd["p_two_sided"])
+    ok = not fwd["small_sample"] and fwd["theta"] > 1.645 * fwd["se"] and fwd["p_two_sided"] / 2 <= 0.05 and not (rev["p_two_sided"] <= fwd["p_two_sided"])
     res = {"hypothesis": "H0040", "tier": "A", "horizon_days": H, "credit_to_spy": fwd,
            "placebo_spy_to_credit": rev, "pass": bool(ok)}
     (ROOT / "docs" / "quant_research" / "credit_lead_tier_a.json").write_text(json.dumps(res, indent=1) + "\n")
