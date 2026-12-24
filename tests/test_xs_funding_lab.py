@@ -97,3 +97,17 @@ def test_settlement_day_and_exclusions():
     assert xs.settle_day(str(midnight)) == "2021-01-01"
     assert xs.settle_day(str(midnight + 8 * 3600_000)) == "2021-01-02"
     assert {"USDCUSDT", "XAUUSDT", "TSLAUSDT"} <= xs.EXCLUDE and "BTCUSDT" not in xs.EXCLUDE
+
+
+def test_position_drifts_with_price_between_rebalances():
+    for j, sign in ((0, 1.0), (2, -1.0)):   # 펀딩 0 → 동률은 거래대금 순: S00 롱, S02 숏
+        p = make_panel(flat=True, funding=np.zeros((D, N)))
+        start = xs.start_index(xs.valid_days(p))
+        p["close"][start + 1:, j] *= 1.1
+        p["close"][start + 2:, j] *= 1.1
+        r = xs.simulate(p, 7, 0.2)["ret"]
+        first = sign * 0.1 * 0.1
+        eq0 = 1 - 0.4 * 0.001
+        assert r[1] == pytest.approx(first / eq0, rel=1e-4)
+        # 다음 날 명목액은 0.1 이 아니라 0.11 이다
+        assert r[2] == pytest.approx(sign * 0.11 * 0.1 / (eq0 + first), rel=1e-4)
