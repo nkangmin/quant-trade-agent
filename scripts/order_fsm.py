@@ -248,15 +248,18 @@ class OrderJournal:
         return order
 
     # ---------- 조회 ----------
+    @_locked
     def get(self, cid: str) -> Order:
         try:
             return self._orders[cid]
         except KeyError:
             raise OrderError(f"없는 주문: {cid}") from None
 
+    @_locked
     def orders(self) -> list[Order]:
         return list(self._orders.values())
 
+    @_locked
     def unresolved(self) -> list[Order]:
         return [o for o in self._orders.values() if o.state == UNKNOWN]
 
@@ -283,11 +286,15 @@ class OrderJournal:
         return self._commit({"type": "state", "cid": cid, "state": SUBMITTING})
 
     @_locked
-    def ack(self, cid: str, broker_order_id: str) -> Order:
+    def ack(self, cid: str, broker_order_id: str, evidence: str | None = None) -> Order:
         order = self.get(cid)
-        if order.broker_order_id == broker_order_id and order.state not in (SUBMITTING, UNKNOWN):
-            return order
-        return self._commit({"type": "ack", "cid": cid, "broker_order_id": broker_order_id})
+        rec = {"type": "ack", "cid": cid, "broker_order_id": broker_order_id}
+        if order.broker_order_id == broker_order_id and order.state != SUBMITTING:
+            # 이미 아는 번호의 중복 응답은 새 정보가 아니다: UNKNOWN 은 조회 근거가 있어야 풀린다
+            if order.state != UNKNOWN or not isinstance(evidence, str) or not evidence.strip():
+                return order
+            rec["evidence"] = evidence.strip()
+        return self._commit(rec)
 
     @_locked
     def apply_fill(self, cid: str, fill_id: str, qty, price) -> Order:

@@ -80,3 +80,17 @@ def test_reconcile_partial_without_broker_id_is_not_ok(tmp_path):
         j.apply_fill("a", "x", 5, 5)
         r = reconcile(SNAP, {**SNAP, "open_orders": []}, orders=j.orders())
         assert [m["kind"] for m in r["mismatches"]] == ["order_without_broker_id"]
+
+
+def test_duplicate_ack_does_not_release_unknown(tmp_path):
+    with f.OrderJournal(tmp_path / "j") as j:
+        sent(j)
+        j.reject("a")
+        assert j.ack("a", "B1").state == f.UNKNOWN      # 거절 뒤 늦은 접수 응답
+        assert j.ack("a", "B1").state == f.UNKNOWN      # 같은 응답의 중복
+        j.create("b", "AAA", "BUY", 10, 5)
+        with pytest.raises(f.IllegalTransition):
+            j.submit("b")
+        assert j.ack("a", "B1", evidence="브로커 조회: 미체결").state == f.ACKED
+    with f.OrderJournal(tmp_path / "j") as j:            # 재생해도 같은 상태
+        assert j.get("a").state == f.ACKED
