@@ -308,3 +308,5 @@ OPEN_RISKS/NEXT:
 - 12-25 07:05 KST 검증: 2016 통과+1 xfail, publish --check 통과, 채점 91.5(S2 21.5). forward 12-24 기록은 이미 있었고 원장 2건 정상, 다음 기록은 12-28 장 마감 후. 신규 시험·코드 변경 없음. market_data 146개 미커밋 변경은 이번 작업 전부터 있었고 손대지 않음.
 
 - 12-25 V17: order_fsm UNKNOWN 해제에 증거 요구·스레드 잠금, reconcile 에 미체결·결과불명 주문 대조(리뷰 2회). 2021+1xfail, publish --check PASS, 점수 91.5. 새 알파 시행 없음. 남음: S2, 마지막 2건 수정분 재리뷰 안 함, open_orders 는 ignore_symbols 미적용, market_data/ 갱신분 미커밋(과거 조정가 재작성 10.8만 행).
+
+- 12-25 V17: order_fsm 중복 접수 응답의 UNKNOWN 해제 차단·저널 조회 잠금(0a245d8). 2022+1xfail, publish --check PASS. 새 알파 시행 없음. 남음: S2, evidence 는 문자열만 확인, reconcile 은 orders·open_orders 둘 다 없으면 미체결 대조 생략(호출처 없음), market_data 미커밋.
