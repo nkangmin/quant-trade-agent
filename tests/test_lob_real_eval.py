@@ -38,3 +38,22 @@ def test_latency_removes_one_step_leak():
     X = np.append(np.diff(mid), 0.0)[:, None]
     assert evaluate(X, mid, 1, 0)["r2_oos"] > 0.9
     assert abs(evaluate(X, mid, 1, 1)["gross_bps_all"]) < 0.1
+
+
+@pytest.mark.parametrize("top10,verdict", [(4.0, "REJECTED"), (4.01, "NEEDS_EXECUTION_STUDY")])
+def test_verdict_uses_delayed_fills_against_maker_cost(tmp_path, monkeypatch, top10, verdict):
+    """지연 0 의 큰 값은 무시하고, 지연 1초 성과가 왕복 메이커 비용을 넘을 때만 후속 연구."""
+    import lob_real_eval as lre
+
+    (tmp_path / "lake" / "tardis").mkdir(parents=True)
+    (tmp_path / "lake" / "tardis" / "d.csv.gz").touch()
+    saved = {}
+    monkeypatch.setattr(lre, "DATA", tmp_path)
+    monkeypatch.setattr(lre.pd, "read_csv", lambda f: None)
+    monkeypatch.setattr(lre, "bin_book", lambda df: (None, None))
+    monkeypatch.setattr(lre, "evaluate", lambda X, mid, h, lat:
+                        {"latency_s": lat, "gross_bps_top10": (top10 if h == 10 else 1.0) if lat else 99.0})
+    monkeypatch.setattr(lre, "save_json", lambda path, out: saved.update(out))
+    monkeypatch.setattr(lre.experiments, "log", lambda *a, **k: None)
+    assert lre.main() == 0
+    assert saved["verdict"] == verdict

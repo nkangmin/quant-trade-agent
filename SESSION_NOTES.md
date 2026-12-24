@@ -252,3 +252,5 @@ OPEN_RISKS/NEXT:
 - 12-25 V17 점검: 코드 변경 없음. 전체 1971 통과·민감정보 검사 통과, 성적 91.5(S2 21.5/30). 새 가설 시행 안 함(새 자료 없음). rf_daily 시점 확인, 홈 화면 Mac·390px 확인.
 
 - 12-25 V17: MLOFI 실호가(BTCUSDT 4일) 진단 REJECTED(지연 1초 상위 10% 0.22bp < maker 왕복 4bp). 수집은 fetch_market_data.py --lob-sample. 전체 1974 통과+1 xfail(이후 테스트 1개 추가, 대상만 실행), 성적 91.5.
+
+- 12-25 V17: lob_real_eval 판정 분기 시험 추가(제품 코드 변경 없음). 새 알파 시험 없음, S2 통과 후보 없음. 전체 1977 통과+1 xfail, publish --check 통과, 채점 91.5.
