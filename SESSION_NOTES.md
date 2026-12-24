@@ -294,3 +294,17 @@ OPEN_RISKS/NEXT:
 - 12-25 06시 V17-검증: 코드 변경·새 시험 없음. 2016 통과+1 xfail, publish --check 통과, 채점 91.5(S2 21.5), 원장 1건 정상. 모의 체결가의 지정가 초과는 비용 보수 쪽이라 유지(주인님 결정 대기). 2일차 기록은 07:05 KST 이후.
 - 12-25 06:10 V17: 전체 2016 통과+1 xfail, publish --check 통과, 성적 91.5(S2 21.5). 노트의 "UNKNOWN 뒤 중단·멱등 키 날짜" 테스트 공백은 이미 테스트가 있어 해소됨. 코드 변경·새 시험 없음.
 - 12-25 06:15 KST: credit_lead_tier_a.json 재생성(theta -0.0251→-0.0412, 판정 불변 pass=false). 2016 통과+1 xfail, publish --check 통과, 원장 1건. 새 시험 없음. forward 2일차는 07:05 KST 이후.
+- 12-25 06:30 KST V17: 코드 변경·새 시험 없음. 2016 통과+1 xfail, publish --check 통과, 전체 91.5(S2 21.5, S5 9.0; 외부 89.0 차이는 --fast 가 pytest 2.5 미가산). 전진검증 2일차는 07:00 KST(NY 17:00) 이후 record|verify.
+- 12-25 06:31 KST V17: 코드 변경·새 시험 없음. 전체 채점 91.5(S2 21.5, S5 9.0), publish --check 통과. 외부 89.0의 S5 차이는 --fast 의 pytest 2.5 미가산. forward 2일차는 07:00 KST 이후 record|verify.
+
+- 12-25 06:34 검증 전용: 전체 채점 91.5(S2 21.5, S5 9.0=pytest 성공), publish --check 통과. 새 시행·코드 변경 없음. 전진검증 2일차 record 는 07:00 KST 이후.
+- 12-25 06:42 V17 검증만: 2016 통과+1 xfail, publish --check 통과, 전체 점수 91.5(S2 21.5, S5 9.0). 새 시험·코드 변경 없음. 채점기 S2 통과 판정은 산출물의 passed/verdict 문자열만 읽음(파일로 뒤집을 수 있어 손대지 않음). forward 2일차 record|verify 는 07:05 이후.
+- 12-25 06:46 V17: pytest rc0, publish --check 통과, 전체 S5 9.0(외부 89.0 은 --fast 차이), S2 21.5(통과 후보 0, 시행 361). 코드 변경·새 시험 없음. 장부 H0042 라벨 충돌은 표기 문제이며 시행 수에는 반영됨. forward 2일차는 07:05 KST 이후.
+
+- 12-25 06:49 KST 검증만: 2016 통과+1 xfail, publish --check 통과. 코드 변경·새 시험 없음. forward 2일차는 17:00 ET 전이라 미기록.
+- 12-25 06:55 KST 검증: 전체 채점 91.5(S2 21.5, S5 9.0), publish --check 통과. 코드 변경·새 시험 없음. forward 12-24 기록은 17:00 ET 이후.
+
+- 12-25 07:01 KST V17: 전진검증 12-24 기록 확인(2건, 사슬 정상). 2016 통과+1 xfail, publish --check 통과. S2 요건(정규근사, DSR 0.95, N=362): 연 샤프 10년 1.46 / 20년 1.03. 새 시행·코드 변경 없음.
+- 12-25 07:05 KST 검증: 2016 통과+1 xfail, publish --check 통과, 채점 91.5(S2 21.5). forward 12-24 기록은 이미 있었고 원장 2건 정상, 다음 기록은 12-28 장 마감 후. 신규 시험·코드 변경 없음. market_data 146개 미커밋 변경은 이번 작업 전부터 있었고 손대지 않음.
+
+- 12-25 V17: order_fsm UNKNOWN 해제에 증거 요구·스레드 잠금, reconcile 에 미체결·결과불명 주문 대조(리뷰 2회). 2021+1xfail, publish --check PASS, 점수 91.5. 새 알파 시행 없음. 남음: S2, 마지막 2건 수정분 재리뷰 안 함, open_orders 는 ignore_symbols 미적용, market_data/ 갱신분 미커밋(과거 조정가 재작성 10.8만 행).

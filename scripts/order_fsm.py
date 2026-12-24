@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import functools
 import json
 import os
+import threading
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
@@ -151,9 +153,19 @@ def default_journal_path() -> Path:
     return d / "order_journal.jsonl"
 
 
+def _locked(method):
+    """확인과 기록을 한 덩어리로 묶는다(flock 은 같은 프로세스의 스레드를 막지 못한다)."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class OrderJournal:
     def __init__(self, path: str | os.PathLike):
         self.path = Path(path)
+        self._lock = threading.RLock()
         self.recovered_tail: bytes | None = None
         self._orders: dict[str, Order] = {}
         self._seq = 0
@@ -170,6 +182,7 @@ class OrderJournal:
             self.close()
             raise
 
+    @_locked
     def close(self) -> None:
         if self._fd is not None:
             os.close(self._fd)
@@ -248,6 +261,7 @@ class OrderJournal:
         return [o for o in self._orders.values() if o.state == UNKNOWN]
 
     # ---------- 동작 ----------
+    @_locked
     def create(self, cid: str, ticker: str, side: str, qty, limit_price) -> Order:
         """멱등: 같은 ID·같은 내용이면 기존 주문을 돌려준다. 내용이 다르면 거부."""
         ticker = ticker.upper().strip() if isinstance(ticker, str) else ticker  # 비문자열은 검증에서 거부
@@ -259,6 +273,7 @@ class OrderJournal:
         return self._commit({"type": "create", "cid": cid, "ticker": ticker, "side": side,
                              "qty": str(qty), "limit_price": str(limit_price)})
 
+    @_locked
     def submit(self, cid: str) -> Order:
         """NEW 에서 한 번만 성공한다. 성공해야만 전송해도 된다(이미 전송한 주문이면 예외)."""
         order = self.get(cid)
@@ -267,12 +282,14 @@ class OrderJournal:
             raise IllegalTransition(f"{cid}: 결과를 모르는 같은 종목·방향 주문이 있음 {blocked}")
         return self._commit({"type": "state", "cid": cid, "state": SUBMITTING})
 
+    @_locked
     def ack(self, cid: str, broker_order_id: str) -> Order:
         order = self.get(cid)
         if order.broker_order_id == broker_order_id and order.state not in (SUBMITTING, UNKNOWN):
             return order
         return self._commit({"type": "ack", "cid": cid, "broker_order_id": broker_order_id})
 
+    @_locked
     def apply_fill(self, cid: str, fill_id: str, qty, price) -> Order:
         order = self.get(cid)
         for f in order.fills:
@@ -282,15 +299,25 @@ class OrderJournal:
                 return order
         return self._commit({"type": "fill", "cid": cid, "fill_id": fill_id, "qty": str(qty), "price": str(price)})
 
-    def _set(self, cid: str, state: str) -> Order:
+    def _set(self, cid: str, state: str, evidence: str | None = None) -> Order:
         order = self.get(cid)
-        return order if order.state == state else self._commit({"type": "state", "cid": cid, "state": state})
+        if order.state == state:
+            return order
+        rec = {"type": "state", "cid": cid, "state": state}
+        if order.state == UNKNOWN:      # 결과 불명은 브로커에서 확인한 근거 없이 끝낼 수 없다
+            if not isinstance(evidence, str) or not evidence.strip():
+                raise IllegalTransition(f"{cid}: UNKNOWN 해제에는 브로커 확인 근거(evidence)가 필요")
+            rec["evidence"] = evidence.strip()
+        return self._commit(rec)
 
-    def cancel(self, cid: str) -> Order:
-        return self._set(cid, CANCELLED)
+    @_locked
+    def cancel(self, cid: str, evidence: str | None = None) -> Order:
+        return self._set(cid, CANCELLED, evidence)
 
-    def reject(self, cid: str) -> Order:
-        return self._set(cid, REJECTED)
+    @_locked
+    def reject(self, cid: str, evidence: str | None = None) -> Order:
+        return self._set(cid, REJECTED, evidence)
 
+    @_locked
     def mark_unknown(self, cid: str) -> Order:
         return self._set(cid, UNKNOWN)

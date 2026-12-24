@@ -38,7 +38,7 @@ def test_late_fill_after_reject_is_recorded(tmp_path):
     with f.OrderJournal(tmp_path / "j") as j:
         sent(j)
         j.mark_unknown("a")
-        j.reject("a")
+        j.reject("a", evidence="브로커 조회: 접수 없음")
         o = j.apply_fill("a", "x", 4, "100")
         assert (o.state, o.filled_qty) == (f.UNKNOWN, 4)  # 거부로 알았어도 살아 있을 수 있다
     with f.OrderJournal(tmp_path / "j") as j:
@@ -57,7 +57,7 @@ def test_late_ack_after_reject_records_id(tmp_path):
     with f.OrderJournal(tmp_path / "j") as j:
         sent(j)
         j.mark_unknown("a")
-        j.reject("a")
+        j.reject("a", evidence="브로커 조회: 접수 없음")
         j.apply_fill("a", "x", 4, "100")
         o = j.ack("a", "B1")
         assert (o.state, o.broker_order_id) == (f.PARTIAL, "B1")

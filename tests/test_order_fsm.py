@@ -89,7 +89,7 @@ def test_crash_while_submitting_is_unknown_and_never_resent(path):
             with pytest.raises(f.IllegalTransition):      # 새 ID 로 우회한 재전송도 거부
                 j.submit("b")
     with f.OrderJournal(path) as j:
-        j.cancel("a")      # 브로커 증거로 해소
+        j.cancel("a", evidence="브로커 조회")      # 브로커 증거로 해소
         assert j.submit("b").state == f.SUBMITTING
 
 

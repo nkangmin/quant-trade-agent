@@ -36,9 +36,12 @@ def _parse(doc) -> tuple[float, dict]:
 
 
 def reconcile(ledger: dict, broker: dict, capital_cap: float | None = None,
-              ignore_symbols: tuple = ()) -> dict:
+              ignore_symbols: tuple = (), orders=None) -> dict:
     """{"ok": bool, "mismatches": [{"kind", "symbol", "ledger", "broker"}]}.
 
+    orders: OrderJournal.orders(). 스냅샷의 open_orders(미체결 브로커 주문번호 목록)와 대조하며,
+    orders 를 주면 open_orders 가 반드시 있어야 하고 SUBMITTING·UNKNOWN 이 남으면 불일치다.
+    주문번호에는 종목이 없어 ignore_symbols 는 open_orders 에 적용되지 않는다(개인 미체결 주문은 불일치로 남는다).
     capital_cap: 실전 장부의 cash_usd 는 min(계좌현금, 상한-보유평가액) 이므로 같은 식으로 비교한다."""
     out = []
 
@@ -71,6 +74,25 @@ def reconcile(ledger: dict, broker: dict, capital_cap: float | None = None,
                 add("qty", sym, a[0], b[0])
             if a[1] is not None and b[1] is not None and abs(a[1] - b[1]) > PRICE_TOL:
                 add("avg_price", sym, a[1], b[1])
+
+    live = set()
+    for o in orders or ():
+        if o.state in ("SUBMITTING", "UNKNOWN"):
+            add("unresolved_order", o.ticker, o.client_order_id)
+        if o.state in ("ACKED", "PARTIAL", "UNKNOWN") and o.broker_order_id:
+            live.add(o.broker_order_id)
+        elif o.state == "PARTIAL":   # 접수 응답 전 부분 체결: 잔량을 브로커와 대조할 번호가 없다
+            add("order_without_broker_id", o.ticker, o.client_order_id)
+    at_broker = broker.get("open_orders")
+    if at_broker is None and orders is None:
+        pass
+    elif not isinstance(at_broker, (list, tuple)) or not all(isinstance(i, str) and i for i in at_broker):
+        add("invalid_open_orders", broker_value=repr(at_broker))
+    else:
+        for oid in sorted(live - set(at_broker)):
+            add("open_order_missing_at_broker", ledger_value=oid)
+        for oid in sorted(set(at_broker) - live):
+            add("open_order_missing_in_ledger", broker_value=oid)
 
     if ledger.get("futures"):
         add("unverifiable_futures", ledger_value=ledger["futures"])
