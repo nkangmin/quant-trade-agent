@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 import json
 
 import argparse
@@ -29,7 +30,7 @@ import risk_policy  # noqa: E402
 import shadow  # noqa: E402
 import usage  # noqa: E402
 from client_comms import compose, disclaimer, header, money, pct, section, status_tag  # noqa: E402
-from common import DATA, ROOT, load_json, save_json  # noqa: E402
+from common import DATA, ROOT, load_json, save_json, solo_claude  # noqa: E402
 from safety import NY, NYSE_EARLY_CLOSE, market_open_local, notify  # noqa: E402
 
 FILE = DATA / "session.json"
@@ -42,6 +43,10 @@ LOCK_MIN_CONVICTION, LOCK_MIN_RR = 9, 2.5
 
 def read() -> dict:
     return load_json(FILE, {}) or {}
+
+
+def _unreadable(path: Path) -> bool:
+    return path.exists() and not isinstance(load_json(path, None), dict)
 
 
 def pod_label() -> str:
@@ -144,14 +149,33 @@ def close_time(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, hour, 0, tzinfo=NY)
 
 
+def finite_prices(state: dict) -> dict:
+    """장부에 남은 NaN·Inf 시세는 버린다: 평가액·수익률이 NaN 이면 차단기가 걸리지 않는다."""
+    clean = {k: {s: p for s, p in (state.get(k) or {}).items() if p and 0 < p < float("inf")}
+             for k in ("last_prices", "futures_prices")}
+    return {**state, **clean}
+
+
 def day_return(state: dict, session: dict) -> float:
     start = float(session.get("start_equity") or 0)
     import futures_book
-    return futures_book.equity_with_futures(state) / start - 1 if start else 0.0
+    return futures_book.equity_with_futures(finite_prices(state)) / start - 1 if start else 0.0
+
+
+def breaker_return(state: dict, session: dict) -> float:
+    """차단기 판정용: 계산할 수 없는 수익률은 차단선 도달로 본다(실패 시 닫힘)."""
+    ret = day_return(state, session)
+    held = {"last_prices": list(state.get("positions") or {}),
+            "futures_prices": [f["symbol"] for f in state.get("futures") or []]}
+    bad = session.get("start_equity") and any(        # 보유분 시세가 깨졌으면 매입가로 대신해 손실을 가리지 않는다
+        s in (state.get(k) or {}) and not 0 < (state[k][s] or 0) < float("inf") for k, syms in held.items() for s in syms)
+    return ret if math.isfinite(ret) and not bad else -risk_policy.CIRCUIT_BREAKER
 
 
 def guard(orders: list[dict], state: dict, session: dict | None = None) -> list[str]:
     """세션 중 신규 매수 제한. 목표 달성 후에는 확신이 아주 높은 것만, 일일 손실 한도를 넘으면 매수 금지."""
+    if session is None and _unreadable(FILE) and any(str(o.get("side", "")).upper() == "BUY" for o in orders):
+        return ["세션 상태 파일 손상: 신규 매수 금지"]
     s = read() if session is None else session
     if not s.get("active"):
         return []
@@ -161,6 +185,8 @@ def guard(orders: list[dict], state: dict, session: dict | None = None) -> list[
     if s.get("paused"):
         return ["토큰 한도 마무리: 신규 매수 금지"]
     ret = day_return(state, s)
+    if not math.isfinite(ret):
+        return ["당일 수익률을 계산할 수 없음: 신규 매수 금지"]
     if s.get("breaker") or ret <= -risk_policy.CIRCUIT_BREAKER:
         return [f"일일 손실 {ret:.2%}: 손실 차단기 작동, 오늘은 신규 매수 금지"]
     if not (s.get("locked") or ret >= TARGET_PCT):
@@ -219,23 +245,24 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
     if not common.is_paper():
         return []
     minutes = (close_time(now.date()) - now).total_seconds() / 60
+    prices = {t: p for t, p in prices.items() if p and 0 < p < float("inf")}      # NaN·Inf 시세는 버린다
     done = []
     with common.ledger_lock():
         state = common.load_state()
         s = read()
         day_ret = None
         if s.get("active") and s.get("start_equity"):
-            day_ret = day_return({**state, "last_prices": {**state.get("last_prices", {}), **prices}}, s)
+            day_ret = breaker_return({**state, "last_prices": {**state.get("last_prices", {}), **prices}}, s)
             if day_ret <= -risk_policy.CIRCUIT_BREAKER and not s.get("breaker"):
+                save_json(DATA / "breaker_day.json", {"date": now.date().isoformat(), "return": day_ret})   # 먼저 남긴다: 중간에 죽어도 당일 재개 불가
                 write(breaker=True)
-                save_json(DATA / "breaker_day.json", {"date": now.date().isoformat(), "return": day_ret})
         broken = falsified({"positions": state["positions"]}, prices, now)
         for t, pos in list(state["positions"].items()):
             px = prices.get(t)
             if not px:
                 continue
             peaks[t] = max(peaks.get(t, px), px)
-            whole = portfolio_exit(pos, day_ret, bool(s.get("locked")))
+            whole = "손실 차단기(당일 -2.5%)" if s.get("breaker") else portfolio_exit(pos, day_ret, bool(s.get("locked")))   # 한번 걸리면 회복해도 끝까지 판다
             why = whole or (wd.reason(pos, px) if winddown else exit_reason(pos, px, peaks[t], minutes, now.date()))
             why = why or broken.get(t)                  # 손절·익절·차단기 사유가 있으면 그쪽을 남긴다
             if not why or (protect_only and why != "손절" and not whole):
@@ -251,6 +278,7 @@ def run_exits(prices: dict[str, float], peaks: dict[str, float], now: datetime, 
             done.append({"ticker": t, "why": why, "price": res["avg_price"], "pnl": res.get("realized_pnl") or 0,
                          "qty": order["qty"], "stop": order["stop_loss"]})
         state["last_prices"].update(prices)
+        state.setdefault("last_prices_at", {}).update(dict.fromkeys(prices, now.date().isoformat()))
         common.save_state(state)
     return done
 
@@ -266,9 +294,18 @@ def run_futures(now: datetime) -> list[dict]:
             return []
         syms = sorted({f["symbol"] for f in state["futures"]})
         raw = yahoo_prices([futures_book.YAHOO[x] for x in syms])
-        prices = {x: raw[futures_book.YAHOO[x]] for x in syms if futures_book.YAHOO[x] in raw}
+        prices = {x: raw[futures_book.YAHOO[x]] for x in syms
+                  if 0 < (raw.get(futures_book.YAHOO[x]) or 0) < float("inf")}      # NaN·Inf 시세는 버린다
         s = read()
-        day_ret = day_return(state, s) if s.get("active") and s.get("start_equity") else None
+        day_ret = breaker_return(state, s) if s.get("active") and s.get("start_equity") else None
+        if day_ret is not None and not s.get("breaker"):     # 선물 시세로 차단선에 닿아도 정리 전에 먼저 남긴다
+            day_ret = breaker_return({**state, "futures_prices": {**state.get("futures_prices", {}), **prices}}, s)
+            if day_ret <= -risk_policy.CIRCUIT_BREAKER:
+                save_json(DATA / "breaker_day.json", {"date": now.date().isoformat(), "return": day_ret})
+                write(breaker=True)
+        if s.get("breaker"):     # 한번 걸리면 수익률이 회복해도 선물까지 전량 정리한다
+            if not (day_ret is not None and day_ret <= -risk_policy.CIRCUIT_BREAKER):   # NaN 도 차단선으로 바꾼다
+                day_ret = -risk_policy.CIRCUIT_BREAKER
         done = futures_book.guard_cycle(state, prices, day_ret, risk_policy.CIRCUIT_BREAKER, now.date())
         common.save_state(state)
         # 가설 무효화: 손절·목표 처리를 저장한 뒤, 남은 계약만 같은 모의 청산 함수(close_position)로 정리한다
@@ -374,13 +411,16 @@ def write_watch_files(state: dict) -> list[str]:
     return held
 
 
-def _script(*args: str, timeout: int = 300) -> None:
+def _script(*args: str, timeout: int = 300) -> bool:
+    """하위 스크립트 실행. 종료코드 0 일 때만 True."""
     try:
         r = subprocess.run([sys.executable, str(ROOT / "scripts" / args[0]), *args[1:]], cwd=str(ROOT), capture_output=True,
                            text=True, timeout=timeout)
         print(("OK " if r.returncode == 0 else "FAIL ") + args[0], flush=True)
+        return r.returncode == 0
     except (subprocess.SubprocessError, OSError) as e:
         print("FAIL", args[0], str(e)[:80], flush=True)
+        return False
 
 
 NO_CREDITS = -8
@@ -452,6 +492,8 @@ def collect_in_background(popen=None) -> bool:
 
 def halted_today(now: datetime | None = None) -> bool:
     """오늘(뉴욕) 손실 차단기가 작동했는가. 작동한 날은 다시 시작해 만회 매매를 할 수 없다."""
+    if _unreadable(DATA / "breaker_day.json"):
+        return True                              # 차단기 기록이 깨졌으면 작동한 것으로 본다
     return (load_json(DATA / "breaker_day.json", {}) or {}).get("date") == (now or datetime.now(NY)).date().isoformat()
 
 
@@ -486,6 +528,11 @@ def loss_review(runner=None) -> bool:
     """차단 뒤 사후 회의 1회. 토큰이 부족하면 건너뛴다. 주문은 없다(차단 상태라 매수는 코드가 거부)."""
     if usage.check(time.time()):
         return False
+    day = load_json(DATA / "breaker_day.json", {}) or {}
+    if halted_today() and day.get("reviewed"):                      # 하루 1회
+        return False
+    if day:
+        save_json(DATA / "breaker_day.json", {**day, "reviewed": True})
     log_step.stage("손실 사후 회의 중 (매매 없음)")
     return run_chief("/loss-review", runner)
 
@@ -514,7 +561,7 @@ def translate_in_background(popen=None) -> bool:
     """안티그래비티 번역 서기를 뒤에서 돌린다."""
     global _translator
     import antigravity_team
-    if popen is None and not antigravity_team.agy_binary():
+    if popen is None and not solo_claude() and not antigravity_team.agy_binary():     # SOLO 는 Claude 가 번역
         return False
     if _translator is not None and _translator.poll() is None:
         return False
@@ -618,6 +665,11 @@ def wind_down(hit: dict, now_ts: float, script=None, client=None) -> bool:
 
 
 # ---------------------------------------------------------------- 시작·종료
+def holding(state: dict) -> bool:
+    """주식이든 선물이든 남은 보유분이 있는가(차단 뒤 전량 정리 판단)."""
+    return bool(state.get("positions") or state.get("futures"))
+
+
 def launch(mode_name: str | None = None, spawn=subprocess.Popen) -> str:
     """텔레그램·웹·예약이 부른다. 조건을 확인하고 세션 프로세스를 띄운다."""
     mode = modes.MODE                                   # mode_name 은 옛 호출 호환용
@@ -629,7 +681,8 @@ def launch(mode_name: str | None = None, spawn=subprocess.Popen) -> str:
     if common.load_state().get("emergency_halt"):
         raise ValueError("긴급 정지 상태입니다. /resume 후 다시 지시해 주시기 바랍니다.")
     now = datetime.now(NY)
-    if halted_today(now):
+    halted = halted_today(now)
+    if halted and not holding(common.load_state()):      # 남은 보유분이 있으면 청산하러 다시 켠다
         raise ValueError("오늘은 손실 차단기가 작동해 다시 시작할 수 없습니다. 다음 거래일에 지시해 주시기 바랍니다.")
     opened, why = market_open_local(now)
     before_open = not opened and now.hour * 60 + now.minute < 9 * 60 + 30 and market_open_local(now.replace(hour=10, minute=0))[0]
@@ -645,8 +698,8 @@ def launch(mode_name: str | None = None, spawn=subprocess.Popen) -> str:
         cmd = ["caffeinate", "-i", *cmd]                       # 맥이 잠들면 감시가 멈춘다
     with open(DATA / "logs" / "session.log", "ab") as log:
         p = spawn(cmd, cwd=str(ROOT), stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-    write(active=True, mode=mode, pid=p.pid, date=now.date().isoformat(), stop=False, locked=False, paused=False, winddown=False, breaker=False, breaker_told=False, price_fallback=False, rounds=0,
-          last_round_ts=0, status="시작", start_equity=None)
+    write(active=True, mode=mode, pid=p.pid, date=now.date().isoformat(), stop=False, locked=False, paused=False, winddown=False, breaker=halted, breaker_told=halted, price_fallback=False, rounds=0,
+          last_round_ts=0, status="시작", start_equity=read().get("start_equity") if halted else None)
     wait = "" if opened else " 개장(뉴욕 09:30)까지 대기한 뒤 시작합니다."
     return _message("모의 세션 개시 접수", f"주인님, {status_tag('가동')} 모의 세션을 개시합니다.{wait}",
                     section("위험 통제", _budget_line(None), f"일 손실 한도 -{risk_policy.DAILY_LOSS_LIMIT:.0%} · 손절 필수"),
@@ -687,9 +740,18 @@ def _calibrate_step() -> dict | None:
 
 
 def _institutional_step(send: bool) -> list | None:
+    """기관 보고서 파일 목록. 실패면 None. 발송 요청인데 요약이 실제로 전송되지 않았으면 None(폴백 대상)."""
+    delivered: list = []
+
+    def send_fn(text):
+        import send_telegram
+        n = send_telegram.send_telegram(text)      # 실패는 예외: 성공으로 세지 않는다
+        delivered.append(n)
+        return n
     try:
         import institutional_report
-        return institutional_report.deliver(date=None, send=send, narrative=True)
+        files = institutional_report.deliver(date=None, send=send, narrative=True, send_fn=send_fn)
+        return None if send and files and not delivered else files
     except Exception as e:  # noqa: BLE001
         print("기관 보고서 실패:", type(e).__name__, e, flush=True)
         return None
@@ -700,6 +762,11 @@ def finalize(reason: str, send=True, script=None) -> None:
     write(status="마감 보고 중")
     closing = closing_notice(reason, common.load_state(), read()) if send else ""   # 일마감이 체결 기록을 비우기 전에 만든다
     log_step.stage(f"{reason}: 보고서 작성")
+    state = common.load_state()
+    if read().get("breaker") and (state.get("positions") or state.get("futures")):   # 전량 정리를 못 끝냈으면 다음 날 주문을 막는다
+        state["emergency_halt"] = True
+        common.save_state(state)
+        notify("서킷브레이커 전량 정리 미완료: 시세가 없어 남은 보유분이 있습니다. 비상 정지(emergency_halt)를 켰습니다.")
     if send:
         script("scorecard.py", "record", timeout=120)          # 오늘 성적을 남긴 뒤 보고서를 보낸다
         script("integrity.py", timeout=60)
@@ -709,9 +776,15 @@ def finalize(reason: str, send=True, script=None) -> None:
         except Exception as e:  # noqa: BLE001
             print("교훈 저장 실패:", type(e).__name__, e, flush=True)
     _calibrate_step()                                          # 지난 예측의 결과를 교정 장부에 붙인다
-    if send:
-        if _institutional_step(True) is None:                  # 일차 발송: 기관 보고서(서사 포함). 실패 때만 기존 텔레그램 폴백
-            script("send_telegram.py", "--lesson", "", "--outcome", outcome, timeout=180)
+    today = datetime.now(NY).date().isoformat()
+    repeat = read().get("report_date") == today                # 같은 날 마감 보고는 종료 사유와 무관하게 한 번만 보낸다
+    if send and not repeat:
+        sent = _institutional_step(True)                       # 일차 발송: 기관 보고서(서사 포함). 실패 때만 기존 텔레그램 폴백
+        ok = bool(sent)                                        # 빈 목록은 아무것도 못 보낸 것: 다음에 다시 보낸다
+        if sent is None:
+            ok = script("send_telegram.py", "--lesson", "", "--outcome", outcome, timeout=180) is True
+        if ok:                                                 # 실제로 보낸 경우에만 기록한다
+            write(report_date=today)
     write(active=False, status=f"종료({reason})")
     log_step.stage("오늘 세션 종료. 에이전트 휴식")
     if send:
@@ -725,7 +798,7 @@ def run(mode: str = modes.MODE, sleep=time.sleep, now_fn=lambda: datetime.now(NY
     if not common.is_paper():
         write(active=False, status="실전 모드라 중단")
         return 4
-    write(pid=os.getpid(), status="준비 중", paused=False, winddown=False, breaker=False)
+    write(pid=os.getpid(), status="준비 중", paused=False, winddown=False, breaker=halted_today(now_fn()))
     _script("services.py", "start", timeout=60)
     while not market_open_local(now_fn())[0]:
         if read().get("stop") or now_fn() >= close_time(now_fn().date()):
@@ -737,12 +810,14 @@ def run(mode: str = modes.MODE, sleep=time.sleep, now_fn=lambda: datetime.now(NY
     log_step.save_json(log_step.CHAT, [])
     log_step.new_cycle("LIVE-DATA")
     state = common.load_state()
-    write(start_equity=common.equity(state, state.get("last_prices")), status="진행 중")
-    with common.ledger_lock():
-        state = common.load_state()
-        state["prev_equity"] = common.equity(state, state.get("last_prices"))
-        state["trades_today"] = []
-        common.save_state(state)
+    keep = halted_today(now_fn()) and float(read().get("start_equity") or 0)     # 다시 켠 날은 아침 기준 자산을 유지(당일 손익 왜곡 방지)
+    write(start_equity=keep if keep and math.isfinite(keep) else common.equity(finite_prices(state)), status="진행 중")
+    if not halted_today(now_fn()):                          # 청산하러 다시 켠 날은 당일 기록을 지우지 않는다
+        with common.ledger_lock():
+            state = common.load_state()
+            state["prev_equity"] = common.equity(finite_prices(state))
+            state["trades_today"] = []
+            common.save_state(state)
     notify(open_notice(float(read().get("start_equity") or 0)))
 
     from toss_api_client import TossClient
@@ -784,7 +859,7 @@ def run(mode: str = modes.MODE, sleep=time.sleep, now_fn=lambda: datetime.now(NY
             s = write(breaker_told=True)
             notify(breaker_notice())
         if s.get("breaker") or read().get("breaker"):          # 차단 후: 다 팔렸으면 사후 회의 1회 → 보고하고 끝낸다
-            if not (common.load_state().get("positions") or {}):
+            if not holding(common.load_state()):
                 loss_review()
                 reason = "손실 차단"
                 break

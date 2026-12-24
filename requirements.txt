@@ -4,6 +4,7 @@ ta
 requests
 python-dotenv
 pytest
+pytest-xdist
 tzdata
 scipy
 fastapi

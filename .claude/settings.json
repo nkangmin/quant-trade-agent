@@ -23,8 +23,6 @@
       "Bash(python scripts/wait_for_trigger.py*)",
       "Bash(python scripts/positions_review.py*)",
       "Bash(python scripts/modes.py*)",
-      "Bash(python scripts/gemini_role.py*)",
-      "Bash(.venv/bin/python scripts/gemini_role.py*)",
       "Bash(python scripts/services.py*)",
       "Bash(python scripts/ta_engine.py*)",
       "Bash(python -c \"open('data/stop.flag'*)",

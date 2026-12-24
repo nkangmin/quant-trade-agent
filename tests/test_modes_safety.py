@@ -134,3 +134,67 @@ def test_guard_hook_new_rules(monkeypatch):
     assert _guard(monkeypatch, "cat data/admins.json") == 2
     assert _guard(monkeypatch, "echo {} > data/live_armed.json") == 2
     assert _guard(monkeypatch, "python scripts/log_step.py say --agent 05 --text hi") == 0
+
+
+def test_execute_cli_rejects_stale_buy_proposal(env, tmp_path, monkeypatch, capsys):
+    import os
+    import time
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps({"orders": [{"ticker": "AMD", "side": "BUY", "qty": 1, "limit_price": 100.0}]}))
+    old = time.time() - execute_order.PROPOSAL_MAX_AGE_SEC - 60
+    os.utime(p, (old, old))
+    monkeypatch.setattr(execute_order, "run", lambda *a, **k: pytest.fail("stale proposal executed"))
+    assert execute_order.main([str(p)]) == 3
+    assert "집행하지 않습니다" in capsys.readouterr().out
+
+
+def test_execute_cli_fills_same_paper_proposal_only_once(env, tmp_path, monkeypatch):
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps({"orders": [{"ticker": "AMD", "side": "BUY", "qty": 1, "limit_price": 100.0}]}))
+    calls = []
+    monkeypatch.setattr(execute_order, "DATA", tmp_path)
+    monkeypatch.setattr(execute_order, "run",
+                        lambda *a, **k: calls.append(1) or {"executed": True, "results": [{"filled_qty": 1}]})
+    assert execute_order.main([str(p)]) == 0
+    assert execute_order.main([str(p)]) == 3
+    assert len(calls) == 1
+
+
+def test_execute_cli_stale_proposal_still_sells(env, tmp_path, monkeypatch):
+    import os
+    import time
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps({"orders": [{"ticker": "AMD", "side": "SELL", "qty": 1, "limit_price": 100.0},
+                                        {"ticker": "NVDA", "side": "BUY", "qty": 1, "limit_price": 100.0}]}))
+    old = time.time() - execute_order.PROPOSAL_MAX_AGE_SEC - 60
+    os.utime(p, (old, old))
+    sent = []
+    monkeypatch.setattr(execute_order, "DATA", tmp_path)
+    monkeypatch.setattr(execute_order, "run",
+                        lambda prop, **k: sent.extend(prop["orders"]) or {"executed": True, "results": []})
+    assert execute_order.main([str(p)]) == 0
+    assert [o["side"] for o in sent] == ["SELL"]
+
+
+def test_execute_cli_crashed_run_is_not_replayed(env, tmp_path, monkeypatch):
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps({"orders": [{"ticker": "AMD", "side": "BUY", "qty": 1, "limit_price": 100.0}]}))
+    monkeypatch.setattr(execute_order, "DATA", tmp_path)
+
+    def crash(*a, **k):
+        raise RuntimeError("중간 종료")
+    monkeypatch.setattr(execute_order, "run", crash)
+    with pytest.raises(RuntimeError):
+        execute_order.main([str(p)])
+    assert execute_order.main([str(p)]) == 3
+
+
+def test_execute_cli_unfilled_paper_proposal_can_run_again(env, tmp_path, monkeypatch):
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps({"orders": [{"ticker": "AMD", "side": "BUY", "qty": 1, "limit_price": 100.0}]}))
+    calls = []
+    monkeypatch.setattr(execute_order, "DATA", tmp_path)
+    monkeypatch.setattr(execute_order, "run",
+                        lambda *a, **k: calls.append(1) or {"executed": True, "results": [{"filled_qty": 0}]})
+    assert execute_order.main([str(p)]) == 0 == execute_order.main([str(p)])
+    assert len(calls) == 2

@@ -7,7 +7,8 @@ import { createChart } from "../chart.js";
 const FUTURES = [["ES", "SPY", "equity_index"], ["MES", "SPY", "equity_index"], ["NQ", "QQQ", "equity_index"], ["MNQ", "QQQ", "equity_index"], ["YM", "DIA", "equity_index"], ["MYM", "DIA", "equity_index"],
   ["RTY", "IWM", "equity_index"], ["M2K", "IWM", "equity_index"], ["GC", "GLD", "metals"], ["MGC", "GLD", "metals"], ["CL", "USO", "energy"], ["MCL", "USO", "energy"], ["ZB", "TLT", "rates"], ["ZN", "IEF", "rates"]];
 
-export function createMarket({ api, isActive }) {
+export
+function createMarket({ api, isActive }) {
   let pane = "chart", newsTab = "sym", journalDate = null, loadedAt = 0;
   const chart = createChart({ api, isActive: () => isActive() && pane === "chart", onSelect: () => { if (pane === "news") load(); } });
   const body = $("paneBody");

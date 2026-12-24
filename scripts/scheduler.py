@@ -67,6 +67,35 @@ _record_tried = 0.0
 RECORD_RETRY = 1800
 
 
+_forward_tried = 0.0
+FETCH_TIMEOUT = 600
+
+
+def _forward(now, run=None, ledger=None) -> None:
+    """전진검증 장부: 마감 뒤~다음 개장 전(휴일 포함), 완료 거래일이 안 남았으면 시세를 새로 받아 기록. 실패해도 루프는 돈다."""
+    global _forward_tried
+    import scorecard
+    if (scorecard.trading_day(now) and 9 <= now.hour < 17) or now.timestamp() - _forward_tried < RECORD_RETRY:
+        return                                                  # 개장 전후에는 받기가 자동 시작을 막지 않게 쉰다
+    _forward_tried = now.timestamp()
+    try:
+        import subprocess
+        import forward_tracker as ft
+        ledger = ledger or ft.LEDGER
+        day = ft.completed_date(now).isoformat()
+        rows = ft.verify(ledger)
+        if day < ft.START or (rows and rows[-1]["date"] >= day):
+            return
+        try:                                                    # --refresh 가 없으면 있는 파일은 다시 받지 않는다
+            (run or subprocess.run)([sys.executable, str(Path(__file__).resolve().parent / "cross_asset_data.py"),
+                                     "fetch", "--refresh"], timeout=FETCH_TIMEOUT, check=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            print("전진검증 시세 받기 실패:", type(e).__name__, flush=True)
+        print("전진검증:", ft.record(ledger, now=now), flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("전진검증 기록 안 함:", type(e).__name__, e, flush=True)
+
+
 def daily_record(now=None, run=None) -> str | None:
     """거래일 뉴욕 16:20 이후 하루 한 번 성적표와 장부 점검 (자동 세션이 없던 날도 남긴다)."""
     import scorecard
@@ -102,6 +131,7 @@ def main() -> int:
             r = tick() or daily_record()
             if r:
                 print(f"{datetime.now():%F %T} {r}", flush=True)
+            _forward(datetime.now(NY))
         except Exception as e:  # noqa: BLE001
             print("예약 오류:", type(e).__name__, e, flush=True)
         time.sleep(20)

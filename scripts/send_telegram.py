@@ -14,8 +14,9 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (DATA, NAMES, RISK_ASSETS, add_lesson, equity, is_paper, load_env, load_json,  # noqa: E402
+from common import (DATA, NAMES, RISK_ASSETS, add_lesson, equity, is_paper, ledger_lock, load_env, load_json,  # noqa: E402
                     load_state, save_state)
+from safety import market_open_local  # noqa: E402
 import trade_journal  # noqa: E402
 from client_comms import compose, disclaimer, header, money, pct, section, status_tag  # noqa: E402
 
@@ -241,8 +242,13 @@ def main(argv=None) -> int:
         print(f"매매일지 전송 완료: {send_journal(state)}")
     except Exception as e:  # noqa: BLE001  보고서는 이미 보냈으므로 일마감은 계속한다
         print(f"⚠️ 매매일지 전송 실패: {e}", file=sys.stderr)
-    close_day(state, {**state.get("last_prices", {}), **market.get("prices", {})})
-    save_state(state)
+    if market_open_local()[0]:   # 장중 일마감은 일일 주문 수·손실 기준을 초기화해 한도를 우회한다
+        print("정규장 중이라 일마감은 하지 않았습니다.")
+    else:
+        with ledger_lock():      # 보내는 동안 바뀐 장부(정지·손절 매도)를 다시 읽어 마감한다
+            state = load_state()
+            close_day(state, {**state.get("last_prices", {}), **market.get("prices", {})})
+            save_state(state)
     print(f"전송 완료: {n}개 메시지")
     return 0
 

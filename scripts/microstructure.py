@@ -81,11 +81,11 @@ def _chronological(rows: list) -> list:
         return newest_first
 
 
-def _vpin(signed: list[tuple[int, float]]) -> float | None:
+def _vpin(signed: list[tuple[int, float]], buckets: int = VPIN_BUCKETS) -> float | None:
     if len(signed) < MIN_TRADES:
         return None
     total = sum(v for _, v in signed)
-    size = total / VPIN_BUCKETS
+    size = total / buckets
     eps = size * 1e-9
     filled = net = acc = 0.0
     for sign, vol in signed:
@@ -95,6 +95,29 @@ def _vpin(signed: list[tuple[int, float]]) -> float | None:
             if filled >= size - eps:
                 acc, filled, net = acc + abs(net), 0.0, 0.0
     return min(1.0, (acc + abs(net)) / total)
+
+
+def bvc_vpin(bars, window: int = 390, buckets: int = 50) -> float | None:
+    """분봉 [t,o,h,l,c,v] 의 BVC 근사 VPIN: 매수 비율 = Φ(Δ종가/σ). 체결 자료가 아닌 추정치다."""
+    rows = []
+    for b in bars[-(window + 1):] if isinstance(bars, list) else []:
+        try:
+            c, v = _num(b[4]), _num(b[5])
+        except (TypeError, IndexError, KeyError):
+            continue
+        if c is not None and v is not None:
+            rows.append((c, v))
+    if len(rows) <= buckets:
+        return None
+    diffs = [b[0] - a[0] for a, b in zip(rows, rows[1:])]
+    sd = math.sqrt(sum(d * d for d in diffs) / len(diffs))
+    if sd <= 0:
+        return None
+    signed = []
+    for d, (_, v) in zip(diffs, rows[1:]):
+        buy = v * 0.5 * (1 + math.erf(d / sd / math.sqrt(2)))
+        signed += [(1, buy), (-1, v - buy)]
+    return _vpin(signed, buckets)
 
 
 def _trade_metrics(quote) -> dict:

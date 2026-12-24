@@ -17,6 +17,7 @@ STYLE_KO = {"scalp": "스윙"}
 LINE = client_comms.DIVIDER
 MISSING = client_comms.MISSING
 NO_FILL = "체결 없음"
+UNSET = "미설정"
 
 
 def exit_plan(pos: dict) -> str:
@@ -29,6 +30,19 @@ def exit_plan(pos: dict) -> str:
         return f"늦어도 {by:%m-%d} ({target} 즉시)"
     except (KeyError, ValueError):
         return f"7일 이내 ({target})"
+
+
+def _vix(v) -> str:
+    """VIX 는 숫자(float·dict·문자열 어느 형태든 종가)만 싣는다."""
+    import institutional_report as ir
+    close = ir._vix_parts(v)[0]
+    return UNSET if close is None else ir.num(close)
+
+
+def _text(v) -> str:
+    """dict·list 로 저장된 값도 중괄호 없이 적는다."""
+    import institutional_report as ir
+    return ir._plain(v) if v else UNSET
 
 
 def _money(x: float) -> str:
@@ -120,7 +134,7 @@ def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: st
         f"집행 품질(TCA)    {_tca_line(done, tca_rows)}",
         f"현금 비중         {MISSING if cash is None else f'{cash:.0%}'}", "",
         "■ 거시 · 국면",
-        f"국면 {market.get('regime') or MISSING} · VIX {market.get('vix') if market.get('vix') not in (None, '', '-') else MISSING}",
+        f"국면 {market.get('regime') or UNSET} · VIX {_vix(market.get('vix'))}",
         f"운용 pod {_pod_ko(pod)}", "",
         f"■ 체결 내역 ({len(buys)}건 매수 / {len(sells)}건 매도)",
     ]
@@ -141,10 +155,10 @@ def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: st
         tag = f" · pod {_pod_ko(p.get('pod'))}" if p.get("pod") else ""
         stop = p.get("stop_loss") or p.get("stop")
         out += [f"▸ {t} [{STYLE_KO[modes.position_mode(p)]}]{tag} {p['qty']:g}주 · {move}",
-                f"   손절 {f'${float(stop):,.2f}' if stop else MISSING} · 목표 {f'${float(p["target"]):,.2f}' if p.get('target') else MISSING}",
+                f"   손절 {f'${float(stop):,.2f}' if stop else UNSET} · 목표 {f'${float(p["target"]):,.2f}' if p.get('target') else UNSET}",
                 f"   예상 매도: {exit_plan(p)}",
-                f"   논거: {p.get('reason') or MISSING}",
-                f"   무효화 조건: {p.get('falsification_trigger') or MISSING}"]
+                f"   논거: {_text(p.get('reason'))}",
+                f"   무효화 조건: {_text(p.get('falsification_trigger'))}"]
     notes = []
     if session.get("winddown"):
         notes.append("Claude 토큰이 3% 미만이 되어 토론과 매매를 일찍 마쳤습니다. 보유분은 매매하지 않고 손절선과 손실 차단기만 유지했습니다.")
@@ -169,6 +183,7 @@ def build(state: dict, market: dict, session: dict, rows: list[dict], lesson: st
 
 
 def today(state: dict, market: dict, session: dict, lesson: str = "") -> str:
+    common.load_env()   # 머리말의 모의/실전 표기가 환경 설정 PAPER_TRADING 을 따르게 한다
     d = trade_journal.trade_date()
     tca = [r for r in telemetry.v5_inputs(common.DATA, d)["tca_rows"] if str(r.get("ts", ""))[:10] == d]
     return build(state, market, session, trade_journal.load(d), lesson, pod=modes.get_pod(), tca_rows=tca)

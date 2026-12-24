@@ -1,5 +1,6 @@
 /* 서버 통신: REST + SSE(/api/stream). 모든 POST 는 X-Swarm: 1. */
-export function createApi({ view, onUnauthorized, onState, onEvent }) {
+export
+function createApi({ view, onUnauthorized, onState, onEvent }) {
   let source = null, retry = null, lastBeat = 0, state = "connecting";
 
   function setState(next) { if (next !== state) { state = next; onState(next); } }

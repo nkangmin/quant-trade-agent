@@ -123,6 +123,25 @@ def test_every_route_needs_login_and_survives_missing_files(srv):
     assert call(srv.port, "GET", "/api/pod_signals", cookie=ck)[2]["candidates"] == []
 
 
+def test_every_registered_api_get_answers_200_when_logged_in(srv):
+    reports = srv.data / "reports"
+    reports.mkdir()
+    (reports / "2026-12-01_daily.html").write_text("<!doctype html><html><head></head><body>r</body></html>")
+    (srv.data / "toss_home.json").write_text(json.dumps({"stocks": {"AAPL": {}}}))     # 종목 화면은 홈 자료에 있는 종목만
+    query = {"/api/market_stock": "?symbol=AAPL", "/api/report": "?name=2026-12-01_daily.html",
+             "/api/report_preview": "?name=2026-12-01_daily.html"}
+    listed = {p.split("?")[0]: p for p in API_GETS}
+    paths = [r.path for router in (routes.public, routes.api) for r in router.routes
+             if "GET" in r.methods and r.path.startswith("/api/") and r.path != "/api/stream"]     # 스트림은 따로 검사
+    assert set(listed) <= set(paths)
+    _, ck, _ = login(srv.port)
+    for p in paths:
+        full = listed.get(p, p + query.get(p, ""))
+        if p != "/api/me":
+            assert call(srv.port, "GET", full)[0] == 401, p
+        assert call(srv.port, "GET", full, cookie=ck)[0] == 200, p
+
+
 def test_public_routes_and_security_headers(srv):
     st, hd, body = call(srv.port, "GET", "/healthz")
     assert (st, body) == (200, b"ok")

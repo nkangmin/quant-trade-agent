@@ -52,3 +52,12 @@
 - 번역 순서: 안티그래비티 Pro(sandbox-exec, 남은 쿼터 5% 이상) → Gemini API flash → Claude haiku(사용률 85% 미만).
 - 평가 `scripts/agent_eval.py`: 기본은 모의 실행, (에이전트, 공급자)당 최대 5개·총 300회. 실제 호출은 TTY 에서 `--approve-budget` 필요(아직 승인·실행 안 함).
 - 미검증: 실제 아이폰, 화면 육안 확인, 텔레그램 실제 발송, 실제 개장일 세션. 남은 일 `docs/NEXT.md`.
+
+## Claude 단독 모드 (기본, 2026-12-23)
+- `SOLO_CLAUDE` 기본 켜짐: Gemini API·안티그래비티·코덱스를 런타임에서 부르지 않는다. 위의 그 경로 설명은 `SOLO_CLAUDE=0` 일 때만 해당한다.
+- 융합은 퀀트 사전확률 + Claude 구조 믿음 + 격리 레드팀. 레드팀은 집행 전(pre 단계)에 돌며 크기를 줄이거나 거부만 한다. 편성·근거 `docs/AGENT_ORG_SOVEREIGN.md`.
+- 장부가 깨지면 빈 장부로 대신하지 않고 멈춘다(백업 복구 필요). 테스트 1035개 통과.
+
+## V12 (2026-12-24)
+- 수학 모듈 `scripts/quant_core/`(fracdiff·jump_and_vol·dependence_copula·conformal_drift·alpha_ml_core·cost_models). 연결된 것은 Grossman-Zhou 낙폭 쿠션(축소 전용)과 위험 진단 값뿐이다.
+- 알파 랩 v5 `quant_alpha_lab_v5.py`: 8개 모두 REJECTED. 전진검증 `scripts/forward_tracker.py record|verify|status`(해시 사슬, 주문 없음; 진행 중 이 파일을 고치면 새 등록 필요).

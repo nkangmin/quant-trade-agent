@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import sys
 from dataclasses import dataclass
 from datetime import datetime, date
 from pathlib import Path
+
+import risk_policy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import DATA, equity, load_json, save_json  # noqa: E402
@@ -21,8 +24,11 @@ except Exception:  # tzdata 없음 → 장 시간 판정 불가(차단 쪽으로
 NYSE_HOLIDAYS = {
     2026: {"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
            "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25"},
+    2027: {"2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+           "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"},
 }
-NYSE_EARLY_CLOSE = {2026: {"2026-11-27", "2026-12-24"}}  # 13:00 ET 마감
+NYSE_EARLY_CLOSE = {2026: {"2026-11-27", "2026-12-24"},
+                    2027: {"2027-11-26"}}  # 13:00 ET 마감 (nyse.com/markets/hours-calendars 2026-12-24 확인)
 
 
 @dataclass
@@ -37,7 +43,8 @@ class LiveLimits:
         """.env 값은 '상한'이다. 모드 기본값은 .env 보다 느슨해질 수 없다 (min 적용). .env 에 값이 없으면 모드 기본값."""
         def f(name, default):
             try:
-                return float(os.getenv(name, default))
+                v = float(os.getenv(name, default))
+                return v if math.isfinite(v) else float(default)     # "nan"·"inf" 는 한도를 무력화한다
             except ValueError:
                 return float(default)
 
@@ -159,14 +166,17 @@ def check_live_guard(orders: list[dict], state: dict, limits: LiveLimits) -> lis
     if any(o.get("side", "").upper() == "BUY" for o in orders):
         start = float(state.get("prev_equity") or 0)
         eq = equity(state)
-        if start > 0 and eq < start * (1 - limits.daily_loss_pct / 100):
-            v.append(f"일일 손실 {((eq / start) - 1) * 100:.2f}% — 한도 -{limits.daily_loss_pct:g}% 초과, 신규 매수 차단")
+        cap = min(limits.daily_loss_pct, risk_policy.CIRCUIT_BREAKER * 100)      # 차단기 선(-2.5%)부터는 실전도 신규 매수 금지
+        if not (0 < start < float("inf") and 0 <= eq < float("inf")):
+            v.append("일일 손실을 계산할 수 없음(전일 자산·평가액 이상): 신규 매수 차단")
+        elif eq <= start * (1 - cap / 100):
+            v.append(f"일일 손실 {((eq / start) - 1) * 100:.2f}% — 한도 -{cap:g}% 초과, 신규 매수 차단")
     return v
 
 
 def make_client_order_id(order: dict, today: date | None = None) -> str:
     """같은 날 같은 주문의 중복 전송을 서버가 막도록 하는 멱등 키 (36자 이하)."""
-    today = today or date.today()
+    today = today or datetime.now(NY).date()      # 미국 거래일 기준: 한국 자정에 키가 바뀌지 않는다
     raw = f"{order['ticker']}|{order['side']}|{order['qty']}|{order.get('limit_price')}|{today}"
     return f"{today:%Y%m%d}-{order['ticker']}-{order['side'][0].upper()}-{hashlib.sha1(raw.encode()).hexdigest()[:10]}"
 

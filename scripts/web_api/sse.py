@@ -6,6 +6,7 @@ import json
 import time
 
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
 
 import dashboard
 import web_control
@@ -49,38 +50,49 @@ def _quotes(changed: list[str]) -> dict:
     return {"changed": changed, "quotes": {s: dashboard.build_quote(s) for s in sorted(filter(None, symbols))}}
 
 
+class CountedResponse(StreamingResponse):
+    """만들 때 바로 자리를 잡고(상한 검사와 사이에 await 없음), 응답이 어떻게 끝나든 돌려준다."""
+
+    def __init__(self, state, content, **kw):
+        super().__init__(content, **kw)
+        self._state = state
+        state.streams += 1
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._state.streams -= 1
+
+
 async def stream(state, alive, snapshot_fn):
     """alive(): 아직 로그인 상태인가. snapshot_fn(): /api/snapshot 과 같은 내용."""
-    state.streams += 1
-    try:
-        prev, job_prev, beat = None, None, 0.0
-        yield "retry: 3000\n\n"
-        while alive():
-            cur = await run_in_threadpool(scan)
-            out = []
-            try:
-                if prev is None or cur["snapshot"] != prev["snapshot"]:
-                    out.append(event("snapshot", await run_in_threadpool(snapshot_fn)))
-                if prev is None or cur["telemetry"] != prev["telemetry"]:
-                    out.append(event("telemetry", await run_in_threadpool(dashboard.build_telemetry)))
-                if prev is not None and cur["quote"] != prev["quote"]:
-                    changed = sorted(k for k, v in cur["quote"].items() if prev["quote"].get(k) != v)
-                    if changed:
-                        out.append(event("quote", await run_in_threadpool(_quotes, changed)))
-                job = await run_in_threadpool(web_control.job_status)
-                if job != job_prev:
-                    out.append(event("job", job))
-                    job_prev = job
-                prev = cur
-            except Exception as e:  # noqa: BLE001 - 한 번의 읽기 실패로 스트림을 끊지 않는다(다음 주기에 재시도)
-                print("SSE 갱신 실패:", type(e).__name__)
-            if time.monotonic() - beat >= state.heartbeat:
-                beat = time.monotonic()
-                out.append(event("heartbeat", {"ts": int(time.time())}))
-            for chunk in out:
-                if not alive():
-                    return
-                yield chunk
-            await asyncio.sleep(state.sse_interval)
-    finally:
-        state.streams -= 1
+    prev, job_prev, beat = None, None, 0.0
+    yield "retry: 3000\n\n"
+    while alive():
+        cur = await run_in_threadpool(scan)
+        out = []
+        try:
+            if prev is None or cur["snapshot"] != prev["snapshot"]:
+                out.append(event("snapshot", await run_in_threadpool(snapshot_fn)))
+            if prev is None or cur["telemetry"] != prev["telemetry"]:
+                out.append(event("telemetry", await run_in_threadpool(dashboard.build_telemetry)))
+            if prev is not None and cur["quote"] != prev["quote"]:
+                changed = sorted(k for k, v in cur["quote"].items() if prev["quote"].get(k) != v)
+                if changed:
+                    out.append(event("quote", await run_in_threadpool(_quotes, changed)))
+            job = await run_in_threadpool(web_control.job_status)
+            if job != job_prev:
+                out.append(event("job", job))
+                job_prev = job
+            prev = cur
+        except Exception as e:  # noqa: BLE001 - 한 번의 읽기 실패로 스트림을 끊지 않는다(다음 주기에 재시도)
+            print("SSE 갱신 실패:", type(e).__name__)
+        if time.monotonic() - beat >= state.heartbeat:
+            beat = time.monotonic()
+            out.append(event("heartbeat", {"ts": int(time.time())}))
+        for chunk in out:
+            if not alive():
+                return
+            yield chunk
+        await asyncio.sleep(state.sse_interval)

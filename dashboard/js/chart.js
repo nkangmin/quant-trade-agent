@@ -10,7 +10,8 @@ const TAG_KO = { held: "보유 중", closed: "투자했던 종목(현재 미보�
 const LIVE_KO = { live: "실시간", delayed: "지연 시세", offline: "지난 데이터", replay: "과거 재현" };
 const SYMBOL = /^[A-Z][A-Z0-9.\-]{0,5}$/;
 
-export function createChart({ api, onSelect, isActive }) {
+export
+function createChart({ api, onSelect, isActive }) {
   const C = window.QTAChartCore, LC = () => window.LightweightCharts;
   const S = { manual: false, tickers: [], sel: null, tf: "d", fitted: null, chart: null, sub: null, series: {}, lines: [], hlines: [], data: null,
     book: null, micro: null, lastChartAt: 0, lastBookAt: 0, focusAt: 0, names: {}, drawing: false, bookBusy: false, chartBusy: false, followed: null,

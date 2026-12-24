@@ -351,3 +351,126 @@ def gauntlet(returns, turnover, perf_matrix, excess_matrix=None, cost_bps: float
     reasons = [names[k] for k, v in checks.items() if not v["ok"]]
     return {"checks": checks, "passed": not reasons, "reasons": reasons, "n_trials": int(n_trials),
             "cost_basis": cost_basis, "sharpe_basis": "무위험 초과" if rf is not None else "원수익"}
+
+
+# ── V12 추가 지표 (보고용). 승격 판정(gauntlet)에는 연결하지 않는다. ──
+
+dsr_raw = deflated_sharpe
+
+
+def effective_trials(trial_returns_matrix) -> float:
+    """상관행렬 고유값 참여비 N_eff = (Σλ)² / Σλ². 상수 열은 독립 시행으로 센다(보수적)."""
+    m = np.asarray(trial_returns_matrix, dtype=float)
+    if m.ndim != 2 or m.shape[0] < 2 or m.shape[1] < 1 or not np.isfinite(m).all():
+        raise ValueError("유한한 (시간 2행 이상, 시행 1열 이상) 행렬 필요")
+    z = m - m.mean(axis=0)
+    norms = np.linalg.norm(z, axis=0)
+    ok = m.std(axis=0, ddof=1) > 1e-15
+    z = np.where(ok, z / np.where(ok, norms, 1.0), 0.0)
+    c = z.T @ z
+    np.fill_diagonal(c, 1.0)
+    return float(np.trace(c) ** 2 / np.sum(c * c))  # 대칭행렬: Σλ²=ΣC²
+
+
+def dsr_effective(returns, trial_returns_matrix) -> float:
+    """DSR (Bailey & Lopez de Prado 2014): 시행 간 Sharpe 실측 분산 + N_eff. 행=시간, 열=시행."""
+    m = np.asarray(trial_returns_matrix, dtype=float)
+    n_eff = effective_trials(m)
+    srs = np.array([sharpe(m[:, j]) for j in range(m.shape[1])])
+    sr_var = float(srs.var(ddof=1)) if len(srs) > 1 else 0.0
+    # N_eff 가 1 에 가까우면 근사식이 음수가 되므로 0 에서 자른다
+    sr0 = max(0.0, expected_max_sr(n_eff, sr_var))
+    return probabilistic_sharpe_ratio(returns, sr0)
+
+
+def probabilistic_sharpe_ratio(returns, sr_benchmark: float = 0.0) -> float:
+    """PSR: 참 Sharpe 가 sr_benchmark(기간 단위)를 넘을 확률."""
+    r = _arr(returns)
+    t = len(r)
+    if t < 3:
+        return 0.0
+    sr = sharpe(r)
+    if r.std(ddof=1) <= 1e-15:
+        return 0.0
+    denom = 1.0 - float(skew(r)) * sr + (float(kurtosis(r, fisher=False)) - 1.0) / 4.0 * sr * sr
+    if denom <= 1e-12:
+        return 0.0
+    return float(norm.cdf((sr - sr_benchmark) * sqrt(t - 1) / sqrt(denom)))
+
+
+def lo_sharpe_se(returns, lags: int | None = None) -> float:
+    """Lo(2002) GMM 표준오차(기간 Sharpe), 자기상관은 Newey-West. lags=None 이면 floor(4(T/100)^(2/9))."""
+    r = _arr(returns)
+    t = len(r)
+    if t < 3 or r.std() <= 1e-15:
+        return float("nan")
+    lags = int(4 * (t / 100.0) ** (2.0 / 9.0)) if lags is None else int(lags)
+    z = (r - r.mean()) / r.std()
+    psi = z - (r.mean() / r.std()) * (z * z - 1.0) / 2.0
+    psi = psi - psi.mean()
+    lrv = float(psi @ psi) / t
+    for k in range(1, min(lags, t - 1) + 1):
+        lrv += 2.0 * (1.0 - k / (lags + 1.0)) * float(psi[k:] @ psi[:-k]) / t
+    return float(sqrt(max(lrv, 0.0) / t))
+
+
+def min_backtest_length(n_trials: float, annual_sharpe: float = 1.0) -> float:
+    """MinBTL(년): 무실력 시행 n_trials 개의 최대 연율 Sharpe 기대값이 annual_sharpe 가 되는 기간."""
+    if annual_sharpe <= 0:
+        return float("inf")
+    return float((expected_max_sr(n_trials, 1.0) / annual_sharpe) ** 2)
+
+
+def _ratio(num: float, den: float) -> float:
+    """분모가 0 이면 분자 부호에 따라 inf 또는 0."""
+    if den > 1e-15:
+        return float(num / den)
+    return float("inf") if num > 1e-15 else 0.0
+
+
+def _drawdown(r: np.ndarray) -> np.ndarray:
+    w = np.cumprod(1.0 + r)
+    return 1.0 - w / np.maximum(np.maximum.accumulate(w), 1.0)  # 시작 자본 1 도 고점
+
+
+def sortino_ratio(returns, target: float = 0.0) -> float:
+    x = _arr(returns) - target
+    if len(x) == 0:
+        return 0.0
+    return _ratio(float(x.mean()), float(np.sqrt(np.mean(np.minimum(x, 0.0) ** 2))))
+
+
+def calmar_ratio(returns, periods_per_year: int = 252) -> float:
+    """CAGR / 최대낙폭."""
+    r = _arr(returns)
+    if len(r) == 0:
+        return 0.0
+    cagr = max(float(np.prod(1.0 + r)), 0.0) ** (periods_per_year / len(r)) - 1.0
+    return _ratio(cagr, float(_drawdown(r).max()))
+
+
+def omega_ratio(returns, threshold: float = 0.0) -> float:
+    x = _arr(returns) - threshold
+    return _ratio(float(np.maximum(x, 0.0).sum()), float(np.maximum(-x, 0.0).sum()))
+
+
+def ulcer_index(returns) -> float:
+    """낙폭(분수)의 제곱평균제곱근."""
+    r = _arr(returns)
+    return float(np.sqrt(np.mean(_drawdown(r) ** 2))) if len(r) else 0.0
+
+
+def tail_ratio(returns, q: float = 0.95) -> float:
+    r = _arr(returns)
+    if len(r) == 0:
+        return 0.0
+    return _ratio(abs(float(np.quantile(r, q))), abs(float(np.quantile(r, 1.0 - q))))
+
+
+def var_cvar(returns, alpha: float = 0.95) -> tuple[float, float]:
+    """역사적 (VaR, CVaR). 손실을 양수로 표시."""
+    r = _arr(returns)
+    if len(r) == 0:
+        return 0.0, 0.0
+    cut = np.quantile(r, 1.0 - alpha)
+    return float(-cut), float(-r[r <= cut].mean())

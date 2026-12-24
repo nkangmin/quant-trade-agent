@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from datetime import date
 from pathlib import Path
@@ -100,6 +101,8 @@ def close_position(state: dict, symbol: str, px: float, qty: int | None = None, 
     f = next((x for x in fut if x["symbol"] == symbol), None)
     if not f:
         return {"status": "REJECTED", "log": [f"{symbol} 보유 없음"]}
+    if not (math.isfinite(px) and px > 0):
+        return {"status": "REJECTED", "log": [f"{symbol} 청산가 오류({px})"]}
     q = int(qty or f["qty"])
     if q < 1 or q > f["qty"]:
         return {"status": "REJECTED", "log": [f"청산 수량 {q} 이 보유 {f['qty']} 를 넘거나 0 이하"]}
@@ -147,7 +150,9 @@ def check_stops(state: dict, prices: dict) -> list[dict]:
 def flatten_all(state: dict, prices: dict, reason: str = "전량 정리") -> list[dict]:
     out = []
     for f in list(state.get("futures") or []):
-        px = float(prices.get(f["symbol"], f["entry"]))
+        if f["symbol"] not in prices:                          # 시세가 없으면 진입가로 지어내지 않고 다음 주기에 판다
+            continue
+        px = float(prices[f["symbol"]])
         out.append({"symbol": f["symbol"], **close_position(state, f["symbol"], px, reason=reason, decision_price=px,
                                                             arrival_price=px)})
     return out
@@ -178,7 +183,7 @@ def guard_cycle(state: dict, prices: dict, day_ret: float | None, breaker: float
         elif any(fr._bdays(e, today) <= 1 for e in effs):
             why = "만기 임박(1거래일 이내)"
     if why:
-        out += flatten_all(state, {**state.get("futures_prices", {}), **prices}, reason=why)
+        out += flatten_all(state, prices, reason=why)        # 이번 주기 시세만: 묵은 값으로 청산하지 않는다
     return out
 
 
@@ -216,6 +221,11 @@ def main(argv=None) -> int:
     o.add_argument("--target", type=float, required=True); o.add_argument("--expiry", required=True)
     o.add_argument("--contract-month", default=None, help="YYYY-MM (원유는 지정 권장)")
     a = ap.parse_args(argv)
+    with common.ledger_lock():           # 읽고 고쳐 쓰는 동안 주문 집행·감시와 겹치지 않게
+        return _cli(a)
+
+
+def _cli(a) -> int:
     st = common.load_state()
     if a.cmd == "status":
         print(status(st)); return 0

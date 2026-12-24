@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import news_feed  # noqa: E402
 from common import DATA, load_json, load_state, save_json  # noqa: E402
+from common import solo_claude  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 OUT_DIR = DATA / "antigravity"
@@ -63,6 +64,8 @@ SELF_SOURCE = re.compile(r"antigravity|gemini|scout|^ai\b", re.I)
 
 
 def agy_binary() -> str | None:
+    if solo_claude():
+        return None
     p = shutil.which("agy")
     if p:
         return p

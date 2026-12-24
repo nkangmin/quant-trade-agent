@@ -172,7 +172,12 @@ def build(data: dict, today: date | None = None) -> tuple[str, dict]:
         if t in h and t not in prices:
             prices[t] = round(float(h[t]["Close"].iloc[-1]), 2)
 
-    meta = {"date": today.isoformat(), "regime": regime, "regime_cap": cap, "vix": round(vix, 2),
+    try:                                     # 가격을 낸 종목 중 가장 오래된 마지막 봉(보수적). 알 수 없으면 None
+        price_asof = min(h[t].index[-1].date() for t in prices).isoformat()
+    except (AttributeError, ValueError):
+        price_asof = None
+
+    meta = {"date": today.isoformat(), "price_asof": price_asof, "regime": regime, "regime_cap": cap, "vix": round(vix, 2),
             "qqq": {"close": round(qc, 2), "sma20": round(s20, 2), "sma200": round(s200, 2), "rsi": round(qr, 1)},
             "prices": prices, "earnings": {k: v for k, v in data["earnings"].items() if v},
             "blackout": blackout, "data_source": data["source"]}

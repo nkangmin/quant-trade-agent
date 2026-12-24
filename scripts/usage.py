@@ -232,4 +232,5 @@ def quota_snapshot(now: float | None = None, usage_limit: float = LOW_LIMIT) -> 
         gemini = _entry("low", _next_kst_midnight(now), reason="daily_calls", calls=calls, limit=limit)
     else:
         gemini = _entry("ok", None, calls=calls, limit=limit)
-    return {"ok": claude["status"] == "ok" and gemini["status"] == "ok", "claude": claude, "gemini": gemini}
+    from common import solo_claude
+    return {"ok": claude["status"] == "ok" and (solo_claude() or gemini["status"] == "ok"), "claude": claude, "gemini": gemini}

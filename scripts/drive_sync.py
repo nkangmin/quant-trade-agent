@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEST = Path.home() / "Google Drive" / "내 드라이브" / ROOT.name
-SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache"}
+SKIP_DIRS = {".venv", "__pycache__", ".pytest_cache", ".solo_cto"}
 SKIP_PATHS = {"data/pids", "data/logs"}
 SKIP_FILES = {"data/admins.json", "data/dashboard_hosts.txt", "data/.token_cache.json", "data/live_armed.json"}  # 비밀·접속 정보
 SKIP_NAMES ={".DS_Store", ".ledger.lock", ".drive_sync.json"}

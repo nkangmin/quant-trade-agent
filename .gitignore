@@ -23,3 +23,13 @@ references/
 # 빌드 산출물·오피스 임시 파일
 apple_app/**/.build/
 ~$*
+
+# Claude Sovereign Solo CTO runtime state
+.solo_cto/
+
+# 대량 시세(이미 추적 중인 파일은 그대로)
+market_data/daily/*.csv.gz
+market_data/nyse_daily/
+market_data/cross_asset/
+market_data/cme_futures/
+market_data/lake/

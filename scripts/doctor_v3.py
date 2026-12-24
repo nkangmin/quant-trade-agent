@@ -133,6 +133,36 @@ def check_telemetry(path: Path | None = None, now: float | None = None, max_age_
     return _row(PASS, "telemetry.json", f"{age:.1f}시간 전 갱신")
 
 
+def check_forward_chain(path: Path | None = None, now=None):
+    try:
+        from datetime import datetime, timedelta
+        import forward_tracker as ft
+        import scorecard
+        rows = ft.verify(path or common.DATA / "research" / "forward_ledger.jsonl")
+        day = ft.completed_date(now or datetime.now(ft.NY))
+        last = date.fromisoformat(rows[-1]["date"]) if rows else date.fromisoformat(ft.START) - timedelta(days=1)
+        lag = sum(scorecard.trading_day(datetime.combine(last + timedelta(days=i), datetime.min.time(), ft.NY))
+                  for i in range(1, (day - last).days + 1))
+    except Exception as e:      # noqa: BLE001
+        return _row(ACTION, "forward_ledger", f"사슬 검사 실패: {e}")
+    detail = f"해시 사슬 정상 {len(rows)}건"
+    if lag:
+        return _row(ACTION if lag >= 3 else WARN, "forward_ledger",
+                    f"{detail}, 기록 지연 {lag}거래일(마지막 {rows[-1]['date'] if rows else '없음'}): 시세 받기·거절 사유 확인")
+    return _row(PASS, "forward_ledger", detail)
+
+
+def check_calendar(checker=None):
+    try:
+        if checker is None:
+            import nyse_calendar_check
+            checker = nyse_calendar_check.check
+        found = checker()
+    except Exception as e:      # noqa: BLE001
+        return _row(ACTION, "NYSE 달력", f"검사 실패: {e}")
+    return _row(ACTION if found else PASS, "NYSE 달력", "; ".join(found[:3]) or "휴장·조기폐장 표 일치")
+
+
 def check_js(root: Path = ROOT, runner=None):
     files = sorted((root / "dashboard").glob("*.js"))
     if not files:
@@ -163,7 +193,7 @@ def run_check(root: Path = ROOT) -> list:
     rows = [check_venv(root), check_scipy(), check_settings_sync(root)]
     rows += check_env_keys()
     rows += check_services()
-    rows += [check_integrity(), check_telemetry(), check_js(root)]
+    rows += [check_integrity(), check_telemetry(), check_js(root), check_forward_chain(), check_calendar()]
     return rows
 
 

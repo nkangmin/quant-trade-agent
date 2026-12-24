@@ -11,7 +11,8 @@ const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 /* scripts/belief_fusion.py direction() 과 같은 규칙 */
 const direction = (f) => (f.expected_return_bps > 0 && f.p_up > 0.5 ? "LONG" : f.expected_return_bps < 0 && f.p_up < 0.5 ? "SHORT" : "FLAT");
 
-export function createMesh({ api, els, openAgent, openSymbol, run, isActive, isDesk }) {
+export
+function createMesh({ api, els, openAgent, openSymbol, run, isActive, isDesk }) {
   let filter = "all";
   const agentOf = (id) => (store.snap ? store.snap.agents.find((a) => a.id === id) : null);
   [els.beliefStream, $("aiUsage"), $("calib")].forEach((n) => n.appendChild(skeleton()));

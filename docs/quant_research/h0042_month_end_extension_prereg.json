@@ -1,0 +1,22 @@
+{
+ "hypothesis": "H0042",
+ "title": "월말 미국채 듀레이션 연장 흐름 (month-end Treasury index extension)",
+ "registered_before_run": "2026-12-24",
+ "data_seen_before_registration": "없음(TLT/IEF/BIL 수익률을 이 가설용으로 열어 보지 않음). 단, 같은 TLT 2016-2026 구간은 H0041(SPY-TLT 상대 월말 창)에서 다른 목적으로 이미 쓰였다(부분 오염).",
+ "counterparty": "채권 지수(Bloomberg US Treasury/Aggregate)는 월말에 한 번 재구성되어 신규 발행 장기물 편입·단기물 탈락으로 지수 듀레이션이 늘어난다. 지수 추종 패시브·벤치마크 대비 운용사는 추적오차를 피하려 월말 마지막 며칠에 장기물을 기계적으로 산다(가격 비탄력 수요). 그 직전에 장기물을 들고 있다가 넘겨주는 쪽(딜러·선행매수자)이 즉시성 대가를 받는다. 우리는 그 넘겨주는 쪽이다.",
+ "primary": {
+  "name": "TLT_k3",
+  "rule": "매월 마지막 거래일보다 3거래일 앞선 날의 종가에 자본 100% TLT 매수, 그 달 마지막 거래일 종가에 전량 매도(보유 3세션). 나머지 날은 현금(전일까지 공시된 DTB3 일할).",
+  "causality": "월의 마지막 거래일은 사전 공지된 거래소 달력으로 미리 안다(자료의 날짜 색인으로 대신 계산하며, 미래 가격은 쓰지 않는다). 수익 r[t]는 t-1 종가 기준 포지션에만 의존. rf 는 available_at < 당일 인 값만.",
+  "sample": "TLT 조정종가 2016-12-27..2026-12-23 (분배금 포함 총수익)",
+  "costs": "scripts/fees.py 기본값: 편도 위탁수수료 0.1% + 미끄러짐 0.05%, 매도 시 SEC 0.00278%. 왕복 약 30.3bp. 2배 비용 스트레스 병기."
+ },
+ "declared_grid": {"instrument": ["TLT", "IEF"], "k_sessions": [1, 2, 3, 5], "note": "8개 설정 모두 experiments.jsonl 에 기록. 판정은 primary 하나로만."},
+ "gates": {"dsr_raw": ">=0.95 (n_trials = 기존 장부 tried + 8)", "dsr_effective": ">=0.95", "pbo": "<=0.2", "spa_p": "<=0.05", "net_2x_cost_excess_sharpe": ">0", "last20pct_excess_sharpe": ">0", "crisis_worst_window_return": ">=-0.03"},
+ "crisis_windows": {"q4_2018": ["2018-10-01", "2018-12-24"], "covid_2020_03": ["2020-02-20", "2020-03-23"], "rates_2022": ["2022-01-03", "2022-10-31"], "svb_2023_03": ["2023-03-01", "2023-03-31"], "tariff_2025_04": ["2025-04-01", "2025-04-30"]},
+ "diagnostic_only": "Tier B: FRED DGS10 로 만든 10년 par 채권 수익률(h0041_confirm.bond_returns) 1976-01..2015-12 에서 같은 k=3 창의 rf 초과 평균과 HAC t. 비용 없음. 판정에 쓰지 않는다.",
+ "verdict_rule": "모든 관문 통과여도 RESEARCH_ONLY(주문 연결 없음). 하나라도 미달이면 REJECTED.",
+ "prior_expectation": "총효과는 문헌상 존재하나 왕복 30bp 비용 대비 작을 가능성이 높다. 사전 기대: REJECTED 가능성 큼.",
+ "runs_allowed": 1,
+ "no_tuning": "결과를 본 뒤 창·종목·비용을 바꾸지 않는다."
+}

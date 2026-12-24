@@ -98,9 +98,9 @@ struct MarketView: View {
                 Text("호가 없음").foregroundStyle(.secondary)
             } else {
                 let peak = max((b.asks + b.bids).map(\.volume).max() ?? 1, 1)
-                ForEach(Array(b.asks.prefix(10).reversed().enumerated()), id: \.offset) { _, l in level(l, peak, .blue) }
+                ForEach(Array(b.asks.prefix(10).reversed().enumerated()), id: \.offset) { _, l in level(l, peak, .red) }
                 Row(title: "현재가", value: (b.quote?.last).usd)
-                ForEach(Array(b.bids.prefix(10).enumerated()), id: \.offset) { _, l in level(l, peak, .red) }
+                ForEach(Array(b.bids.prefix(10).enumerated()), id: \.offset) { _, l in level(l, peak, .green) }
             }
         }
     }

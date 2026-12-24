@@ -154,11 +154,11 @@ def test_position_size():
 # ③ 실적 D-2 매수 차단
 def test_earnings_blackout_d2():
     today = date(2026, 11, 25)  # 수
-    assert rc.business_days_until(date(2026, 11, 27), today) == 2
-    assert rc.business_days_until(date(2026, 12, 1), today) == 4
+    assert rc.business_days_until(date(2026, 11, 27), today) == 1   # 11-26 추수감사절 휴장
+    assert rc.business_days_until(date(2026, 12, 1), today) == 3
     assert rc.is_earnings_blackout("2026-11-27", today) is True     # D-2
     assert rc.is_earnings_blackout("2026-11-25", today) is True     # D-Day
-    assert rc.is_earnings_blackout("2026-12-01", today) is False    # D-4
+    assert rc.is_earnings_blackout("2026-12-01", today) is False    # D-3
     market = {"regime": "BULL_TREND", "prices": {"AAPL": 200.0}, "earnings": {"AAPL": "2026-11-27"}}
     o = {"ticker": "AAPL", "side": "BUY", "qty": 3, "limit_price": 200.0, "stop_loss": 185.0}
     v = rc.validate_orders({"orders": [o]}, _state(), market, today=today)
@@ -237,22 +237,47 @@ def test_reconcile_filled_first():
 
 
 def test_reconcile_modify_then_cancel():
-    b, waits = FakeBroker([("PENDING", "0"), ("PENDING", "0")]), []
+    b, waits = FakeBroker([("PENDING", "0"), ("REPLACED", "0"), ("PENDING", "0"), ("CANCELED", "0")]), []
     r = execute_order.execute_with_reconciliation(b, ORDER, sleep=waits.append)
     assert waits == [180, 120]
     assert b.log == ["place", "modify@100.1", "cancel:O2"] and r["status"] == "CANCELED"
 
 
 def test_reconcile_modify_fills():
-    b = FakeBroker([("PARTIAL_FILLED", "3"), ("FILLED", "7")])
+    b = FakeBroker([("PARTIAL_FILLED", "3"), ("REPLACED", "3"), ("FILLED", "7")])
     r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
     assert r["status"] == "FILLED" and "cancel" not in " ".join(b.log)
+
+
+def test_reconcile_keeps_fill_that_lands_before_cancel():
+    b = FakeBroker([("PENDING", "0"), ("REPLACED", "0"), ("PENDING", "0"), ("CANCELED", "2")])
+    r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
+    assert r["status"] == "PARTIAL_CANCELED" and r["filled_qty"] == 2
+
+
+def test_reconcile_keeps_original_fill_that_lands_before_modify():
+    b = FakeBroker([("PARTIAL_FILLED", "1"), ("REPLACED", "2"), ("FILLED", "8")])
+    r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
+    assert r["filled_qty"] == 10
+
+
+def test_reconcile_malformed_place_response_is_unknown():
+    b = FakeBroker([])
+    b.place_order = lambda *a, **k: {}
+    r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
+    assert r["status"] == "UNKNOWN"
+
+
+def test_reconcile_unconfirmed_cancel_is_unknown():
+    b = FakeBroker([("PENDING", "0"), ("REPLACED", "0"), ("PENDING", "0"), ("PENDING_CANCEL", "0")])
+    assert execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)["status"] == "UNKNOWN"
 
 
 # ---------- 모의 집행 / 킬스위치 ----------
 @pytest.fixture
 def tmp_data(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "DATA", tmp_path)
+    monkeypatch.setattr(execute_order.session, "DATA", tmp_path)
     monkeypatch.setenv("PAPER_TRADING", "True")
     monkeypatch.setattr(execute_order.engine, "violations", lambda *a, **k: [])   # 신호 필터는 test_engines 에서
     return tmp_path
@@ -269,6 +294,14 @@ def test_paper_run_and_veto_blocks(tmp_data):
     assert execute_order.run(bad, market=market)["executed"] is False
     # --live 인데 PAPER_TRADING=True 면 거부
     assert "error" in execute_order.run(good, live=True, market=market)
+
+
+def test_buy_vetoed_after_breaker_day(tmp_data, monkeypatch):
+    monkeypatch.setattr(execute_order.session, "halted_today", lambda now=None: True)
+    market = {"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}
+    order = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 5, "limit_price": 180.0, "stop_loss": 175.0, "target": 195.0}]}
+    out = execute_order.run(order, market=market)
+    assert not out["executed"] and any("차단기" in v for v in out["verdict"]["violations"])
 
 
 def test_panic_sell_and_resume(tmp_data):
@@ -347,7 +380,7 @@ def live_env(monkeypatch, cap="5000"):
 def test_live_run_syncs_before_validation(tmp_data, monkeypatch):
     live_env(monkeypatch)
     common.save_state(common.default_state(10_000.0))                    # 장부엔 $10,000 이 있다고 가정
-    market = {"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}
+    market = {"date": "2026-12-02", "regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}
     prop = {"orders": [{"ticker": "NVDA", "side": "BUY", "qty": 4, "limit_price": 180.0, "stop_loss": 175.0, "target": 195.0}]}
     poor = LiveBroker("100.00", [])                                       # 실계좌는 $100 → 현금 부족 VETO
     out = execute_order.run(prop, live=True, client=poor, sleep=lambda s: None, market=market, now=OPEN_NOW)
@@ -376,18 +409,18 @@ def test_live_sync_failure_blocks_orders(tmp_data, monkeypatch):
 
 # ② 정정 후 부분체결 합산
 def test_partial_fill_weighted_sum_after_modify():
-    b = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("FILLED", "7", "101")])
+    b = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("REPLACED", "3", "100"), ("FILLED", "7", "101")])
     r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
     assert r["status"] == "FILLED" and r["filled_qty"] == 10
     assert r["avg_price"] == pytest.approx((3 * 100 + 7 * 101) / 10)      # 100.7
 
 
 def test_partial_fill_kept_when_cancelled():
-    b = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("PARTIAL_FILLED", "2", "102")])
+    b = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("REPLACED", "3", "100"), ("PARTIAL_FILLED", "2", "102"), ("CANCELED", "2", "102")])
     r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
     assert r["status"] == "PARTIAL_CANCELED" and "cancel:O2" in b.log
     assert r["filled_qty"] == 5 and r["avg_price"] == pytest.approx((300 + 204) / 5)
-    b2 = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("PENDING", "0", "0")])  # 정정분 0 → 원주문 체결분만 남음
+    b2 = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("REPLACED", "3", "100"), ("PENDING", "0", "0"), ("CANCELED", "0", "0")])  # 정정분 0 → 원주문 체결분만 남음
     r2 = execute_order.execute_with_reconciliation(b2, ORDER, sleep=lambda s: None)
     assert r2["filled_qty"] == 3 and r2["avg_price"] == pytest.approx(100.0)
 
@@ -519,7 +552,7 @@ def test_market_hours_local():
     assert safety.market_open_local(t(2026, 12, 5, 11, 0))[0] is False     # 토요일
     assert safety.market_open_local(t(2026, 11, 27, 12, 59))[0] is True    # 조기마감일 13:00 전
     assert safety.market_open_local(t(2026, 11, 27, 13, 0))[0] is False
-    ok, why = safety.market_open_local(t(2027, 3, 3, 11, 0))
+    ok, why = safety.market_open_local(t(2028, 3, 1, 11, 0))
     assert ok is False and "표가 없" in why                                # 표 없는 해는 차단
 
 
@@ -649,3 +682,76 @@ def test_live_mode_without_live_flag_is_refused(tmp_data, monkeypatch):
                             market={"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}})
     assert out["executed"] is False and "--live" in out["error"]
     assert not (tmp_data / "portfolio_state_live.json").exists()     # 가상 체결이 실전 장부에 쓰이지 않는다
+
+
+def test_live_buy_blocked_on_stale_or_undated_market_meta(tmp_data, monkeypatch):
+    live_env(monkeypatch)
+    monkeypatch.setattr(execute_order, "load_env", lambda: None)
+    prop = {"orders": [_mk()]}
+    for market in ({"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}},                       # 수집일 없음
+                   {"date": "2026-11-25", "regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}):  # 7일 전
+        b = LiveBroker("5000", [], statuses=[("FILLED", "5", "180")])
+        out = execute_order.run(prop, live=True, client=b, sleep=lambda s: None, market=market, now=OPEN_NOW)
+        assert out["executed"] is False and any("수집일" in v for v in out["verdict"]["violations"]) and b.log == []
+    assert execute_order.market_staleness({"date": "2026-11-27"}, OPEN_NOW) is None                       # 5일: 허용
+    assert execute_order.market_staleness({"date": "2026-11-26"}, OPEN_NOW)                               # 6일: 차단
+
+
+def test_paper_buy_ignores_market_meta_age(tmp_data, monkeypatch):
+    monkeypatch.setattr(execute_order, "load_env", lambda: None)
+    monkeypatch.setenv("PAPER_TRADING", "True")
+    common.save_state(common.default_state(10_000.0))
+    market = {"regime": "BULL_TREND", "prices": {"NVDA": 180.0}, "earnings": {}}                         # 날짜 없음
+    out = execute_order.run({"orders": [_mk()]}, market=market, state_path=tmp_data / "p.json")
+    assert not any("수집일" in v for v in (out.get("verdict") or {}).get("violations", []))
+
+
+def test_reconcile_filled_without_qty_after_cancel_is_unknown():
+    # FILLED 인데 체결 수량이 없으면 CANCELED(재전송 가능)로 낮추지 않는다
+    for seq in ([("PENDING", "0"), ("REPLACED", "0"), ("PENDING", "0"), ("FILLED", "0")],):
+        r = execute_order.execute_with_reconciliation(FakeBroker(seq), ORDER, sleep=lambda s: None)
+        assert r["status"] == "UNKNOWN"
+    b = FakeBroker([("PENDING", "0"), ("FILLED", "0")])
+    b.get_best_quotes = lambda sym: (None, None)
+    r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
+    assert r["status"] == "UNKNOWN" and b.log == ["place", "cancel:O1"]
+
+
+@pytest.mark.parametrize("seq", [
+    [("FILLED", "0")],
+    [("PENDING", "0"), ("REPLACED", "0"), ("FILLED", "0")],
+])
+def test_reconcile_filled_without_qty_is_unknown(seq):
+    r = execute_order.execute_with_reconciliation(FakeBroker(seq), ORDER, sleep=lambda s: None)
+    assert r["status"] == "UNKNOWN"
+
+
+def test_reconcile_replaced_filled_without_qty_keeps_earlier_fill():
+    b = FakeBroker([("PARTIAL_FILLED", "3", "100"), ("REPLACED", "3", "100"), ("FILLED", "0", "0")])
+    r = execute_order.execute_with_reconciliation(b, ORDER, sleep=lambda s: None)
+    assert r["status"] == "UNKNOWN" and r["filled_qty"] == 3
+
+
+def test_corrupt_execution_mark_blocks_buys_but_not_sells(monkeypatch, tmp_path):
+    import execute_order
+    ran = []
+    monkeypatch.setattr(execute_order, "load_env", lambda: None)
+    monkeypatch.setattr(execute_order.common, "DATA", tmp_path)
+    monkeypatch.setattr(execute_order, "DATA", tmp_path)
+    monkeypatch.setattr(execute_order, "run", lambda p, live=False: ran.append(p) or {"executed": True, "results": []})
+    (tmp_path / "executed_proposal.json").write_text("{broken")
+    f = tmp_path / "p.json"
+    f.write_text('{"orders":[{"side":"BUY"}]}')
+    assert execute_order.main([str(f)]) == 3 and not ran
+    f.write_text('{"orders":[{"side":"BUY"},{"side":"SELL"}]}')
+    assert execute_order.main([str(f)]) == 0 and ran[0]["orders"] == [{"side": "SELL"}]
+    assert (tmp_path / "executed_proposal.json").read_text() == "{broken"
+
+
+def test_live_guard_blocks_buy_at_breaker_line():
+    lim = safety.LiveLimits(capital=1000, max_order_usd=300, max_orders_per_day=2, daily_loss_pct=3)
+    st_ = _state(1000.0)
+    st_["prev_equity"] = 1000.0
+    st_["cash_usd"] = 974.0                       # -2.6%: 설정 한도 -3% 안쪽이어도 차단기 선 밖
+    assert any("일일 손실" in v for v in safety.check_live_guard([_mk(qty=1, px=100)], st_, lim))
+    assert safety.check_live_guard([_mk(side="SELL", qty=1, px=100)], st_, lim) == []

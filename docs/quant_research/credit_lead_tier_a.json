@@ -1,0 +1,18 @@
+{
+ "hypothesis": "H0040",
+ "tier": "A",
+ "horizon_days": 5,
+ "credit_to_spy": {
+  "theta": -0.0251,
+  "se": 0.2653,
+  "p_two_sided": 0.8445,
+  "n": 2070
+ },
+ "placebo_spy_to_credit": {
+  "theta": 0.0792,
+  "se": 0.066,
+  "p_two_sided": 0.0266,
+  "n": 2070
+ },
+ "pass": false
+}

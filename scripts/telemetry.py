@@ -204,17 +204,42 @@ def tca_summary(rows=None) -> dict:
             "by_pod": groups("pod"), "by_model_family": groups("model_family")}
 
 
-def microstructure_summary(data_dir: Path | None = None) -> dict:
+def _vpin_estimate(data_dir: Path, now: datetime, max_age_days: int = 5) -> dict:
+    """거래대금 상위 종목의 분봉 추정 VPIN {종목: {vpin, asof}}. 5일 넘게 낡았거나 자료가 없으면 뺀다."""
+    import microstructure
+    out = {}
+    for s in _liquid(data_dir):
+        bars = (common.load_json(data_dir / "charts" / f"{s}.json", {}) or {}).get("m5") or []
+        try:
+            last = datetime.fromtimestamp(float(bars[-1][0]), timezone.utc)
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError, OSError):
+            continue
+        v = microstructure.bvc_vpin(bars)
+        if v is not None and (now - last).days <= max_age_days:
+            out[s] = {"vpin": round(v, 4), "asof": last.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return out
+
+
+def microstructure_summary(data_dir: Path | None = None, now: datetime | None = None) -> dict:
+    """실측 vpin 이 하나도 없으면 avg_vpin 은 분봉 추정치이며 avg_vpin_source 로 표시한다(종목별 실측 값은 그대로)."""
+    d = Path(data_dir or common.DATA)
     syms = {}
-    for f in sorted((Path(data_dir or common.DATA) / "microstructure").glob("*.json")):
+    for f in sorted((d / "microstructure").glob("*.json")):
         try:
             j = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if isinstance(j, dict):
             syms[f.stem] = {k: j.get(k) for k in MICRO_FIELDS}
+    vpin = _mean(v["vpin"] for v in syms.values())
+    source, est = ("measured_trades" if vpin is not None else None), {}
+    if vpin is None:
+        est = _vpin_estimate(d, now or datetime.now(timezone.utc))
+        vpin = _mean(v["vpin"] for v in est.values())
+        source = "estimate_bvc_m5" if vpin is not None else None
     return {"n": len(syms), "avg_spread_bps": _mean(v["spread_bps"] for v in syms.values()),
-            "avg_vpin": _mean(v["vpin"] for v in syms.values()),
+            "avg_vpin": vpin, "avg_vpin_source": source,
+            "avg_vpin_n": len(est) or sum(_num(v["vpin"]) is not None for v in syms.values()), "vpin_estimates": est,
             "liquidity_cliff": [k for k, v in syms.items() if v["liquidity_cliff"] is True], "symbols": syms}
 
 

@@ -1,0 +1,73 @@
+{
+ "hypothesis": "H0041",
+ "tier": "B",
+ "prereg_sha256": "5b7d092e7487eaf4f9b3e2707e33ed2f5689c83b4c98577d895d00a33012d993",
+ "month_end": {
+  "slope": -0.1337,
+  "se": 0.0415,
+  "n": 645,
+  "p_one_sided": 0.0006
+ },
+ "placebo_mid_month": {
+  "slope": -0.0696,
+  "se": 0.0426,
+  "n": 644,
+  "p_one_sided": 0.0513
+ },
+ "pass": true,
+ "net_of_cost": {
+  "gross_bps": 9.25,
+  "cost_bps": 30.28,
+  "net_bps": -21.02,
+  "net_t": -4.79,
+  "n": 645
+ },
+ "deviation": "v1 은 한쪽 시장 휴장일 수익률이 빠지는 결합 오류가 있어 고친 뒤 재실행(runs_allowed=1 이탈). 판정 규칙은 그대로",
+ "limits": "pass 는 기울기 판정만이다. 비용 차감 수익은 net_of_cost, 전 기간 일관성은 diagnostic 을 본다. 거래 가능 판정이 아니다",
+ "diagnostic": {
+  "1962-1989": {
+   "month_end": {
+    "slope": -0.0604,
+    "se": 0.0502,
+    "n": 333,
+    "p_one_sided": 0.1146
+   },
+   "placebo_mid_month": {
+    "slope": 0.0616,
+    "se": 0.0611,
+    "n": 333,
+    "p_one_sided": 0.8434
+   },
+   "pass": false,
+   "net_of_cost": {
+    "gross_bps": 2.38,
+    "cost_bps": 30.28,
+    "net_bps": -27.9,
+    "net_t": -5.51,
+    "n": 333
+   }
+  },
+  "1990-2015": {
+   "month_end": {
+    "slope": -0.1797,
+    "se": 0.0543,
+    "n": 310,
+    "p_one_sided": 0.0005
+   },
+   "placebo_mid_month": {
+    "slope": -0.1307,
+    "se": 0.0514,
+    "n": 309,
+    "p_one_sided": 0.0055
+   },
+   "pass": true,
+   "net_of_cost": {
+    "gross_bps": 16.3,
+    "cost_bps": 30.28,
+    "net_bps": -13.98,
+    "net_t": -1.91,
+    "n": 310
+   }
+  }
+ }
+}

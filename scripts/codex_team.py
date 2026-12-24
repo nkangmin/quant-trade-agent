@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import antigravity_team as ag  # noqa: E402  (서류 지시문·정제·병합은 함께 쓴다)
 from common import DATA, load_json, save_json  # noqa: E402
+from common import solo_claude  # noqa: E402
 
 BUNDLED = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 SANDBOX = Path.home() / "Library" / "Caches" / "qta-codex"
@@ -39,6 +40,8 @@ def book() -> Path:
 
 
 def binary() -> str | None:
+    if solo_claude():
+        return None
     return shutil.which("codex") or (str(BUNDLED) if BUNDLED.exists() else None)
 
 

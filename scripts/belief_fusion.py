@@ -90,6 +90,19 @@ def fuse(beliefs: list[dict], calibration: dict | None = None, expected_families
             "family_p_up": {f: round(v["p_up"], 4) for f, v in fam_fused.items()}}
 
 
+def red_team_cap(fused: dict, beliefs: list[dict], red: dict, veto: bool = False, lam: float = LAMBDA) -> dict:
+    """SOLO 반증: (a) quant_core 사전확률, (b) Claude 구조 믿음, (c) 격리된 Claude 레드팀의 쌍별 JSD 평균.
+    레드팀은 p_up·기대수익에 섞이지 않고 size_multiplier 를 낮추거나(min) 0 으로 거부만 한다."""
+    groups = [[b for b in beliefs if b["model_family"] == f] for f in ("quant_core", "claude")]
+    views = [_pool(g, {}) for g in groups if g] + [red]
+    dists = [belief_dist(v) for v in views]
+    pair = [jsd(dists[i], dists[j]) for i in range(len(dists)) for j in range(i + 1, len(dists))]
+    d = sum(pair) / len(pair) if pair else 0.0
+    size = 0.0 if veto else min(fused["size_multiplier"], math.exp(-lam * d))
+    return {**fused, "size_multiplier": round(size, 5), "jsd": max(fused["jsd"], round(d, 5)),
+            "red_team": {"status": "ok", "veto": veto, "p_up": round(red["p_up"], 4), "jsd_triad": round(d, 5)}}
+
+
 def direction(fused: dict) -> str:
     """기대수익과 p_up 이 같은 쪽일 때만 LONG/SHORT, 엇갈리면 FLAT. SHORT 는 주문 권한이 아니다(현물은 롱 전용)."""
     mu, p = fused.get("expected_return_bps", 0.0), fused.get("p_up", 0.5)

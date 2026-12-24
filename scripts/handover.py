@@ -21,7 +21,7 @@ import antigravity_team as ag  # noqa: E402
 import gemini_client  # noqa: E402
 import usage  # noqa: E402
 from client_comms import compose, header, section, status_tag  # noqa: E402
-from common import DATA, ROOT, is_paper, load_json, save_json  # noqa: E402
+from common import DATA, ROOT, is_paper, load_json, save_json, solo_claude  # noqa: E402
 from safety import notify  # noqa: E402
 
 LOW_PCT = 5            # 남은 양이 이 값 미만이면 인수인계
@@ -40,7 +40,10 @@ def book() -> Path:
 
 
 def read() -> dict:
-    return load_json(book(), {}) or {}
+    h = load_json(book(), {}) or {}
+    if solo_claude():          # 외부 AI 를 안 쓰므로 남아 있는 인수인계 상태는 의미가 없다
+        h.pop("active", None)
+    return h
 
 
 def parse_quota(stdout: str, group: str = "Gemini") -> tuple[int, float] | None:
@@ -166,7 +169,7 @@ def backoffice(cutoff: str | None = None, runner=subprocess.run) -> dict:
     import codex_team
     pending = list(ag.TEAM)
     rows, by, last_reason = [], [], ""
-    for fam in ("codex", "antigravity", "claude"):
+    for fam in ("claude",) if solo_claude() else ("codex", "antigravity", "claude"):
         roles = [r for r in pending if CHAINS[r][0] == fam or (fam in CHAINS[r] and r in pending)]
         if not roles:
             continue

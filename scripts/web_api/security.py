@@ -34,7 +34,7 @@ class Sessions(dashboard_auth.Sessions):
         now = self.clock()
         with self._lock:
             s = self._s.get(tok)
-            if not s or now - s["last"] > dashboard_auth.SESSION_IDLE or now - s["start"] > dashboard_auth.SESSION_ABS:
+            if not s or now - s["last"] > dashboard_auth.SESSION_IDLE or now - s["start"] > dashboard_auth.SESSION_ABS or not self.current(s):
                 return None
             return s["user"]
 

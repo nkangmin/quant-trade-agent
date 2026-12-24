@@ -60,7 +60,7 @@
 .warn-tag{color:var(--warn);font-size:11px;font-style:normal}
 .logo{position:relative;flex:none;display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--card-hover);color:var(--tx);font-size:12px;font-weight:700}
 .logo.lev{background:#f79a1f;color:#fff;font-size:10px;line-height:1.1;text-align:center;white-space:normal}
-.logo.h1{background:rgba(240,68,82,.22)} .logo.h2{background:rgba(52,133,250,.22)} .logo.h3{background:rgba(48,190,120,.22)} .logo.h4{background:rgba(240,170,40,.22)} .logo.h5{background:rgba(160,110,240,.22)}
+.logo.h1{background:rgba(240,68,82,.22)} .logo.h2{background:rgba(160,160,160,.22)} .logo.h3{background:rgba(48,190,120,.22)} .logo.h4{background:rgba(240,170,40,.22)} .logo.h5{background:rgba(160,110,240,.22)}
 .flag{display:inline-block;width:11px;height:11px;border-radius:50%;flex:none}
 .logo .flag{position:absolute;right:-1px;bottom:-1px;border:1.5px solid var(--bg)}
 .flag.kr{background:linear-gradient(180deg,#d93a49 50%,#2c5fb3 50%)}

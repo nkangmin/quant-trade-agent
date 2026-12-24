@@ -101,8 +101,15 @@ def verify(user: str, password: str, path: Path | None = None) -> bool:
     return hmac.compare_digest(want, got)
 
 
+def stamp(user: str, path: Path | None = None) -> str | None:
+    """계정의 현재 지문. 계정이 없으면 None, 비밀번호를 바꾸면 값이 바뀐다."""
+    rec = load_admins(path).get((user or "").strip().lower())
+    return str(rec.get("hash", "")) if rec else None
+
+
 class Sessions:
-    def __init__(self, clock=time.time):
+    def __init__(self, clock=time.time, stamp=None):
+        self.stamp = stamp                     # 주면 계정 삭제·비밀번호 변경 시 기존 세션 무효
         self._s: dict[str, dict] = {}
         self._fails: dict[str, list] = {}
         self._lock = threading.Lock()
@@ -110,7 +117,7 @@ class Sessions:
 
     # ---- 시도 제한: (ip|user) 와 ip 단위 모두 센다
     def _keys(self, ip: str, user: str) -> list[str]:
-        return [f"{ip}|{(user or '').lower()}", f"ip:{ip}"]
+        return [f"{ip}|{(user or '').strip().lower()}", f"ip:{ip}"]
 
     def locked(self, ip: str, user: str) -> int:
         now = self.clock()
@@ -133,10 +140,11 @@ class Sessions:
     def login_ok(self, ip: str, user: str) -> str:
         now = self.clock()
         tok = secrets.token_urlsafe(32)
+        mark = self.stamp(user) if self.stamp else None
         with self._lock:
             for k in self._keys(ip, user):
                 self._fails.pop(k, None)
-            self._s[tok] = {"user": user.strip().lower(), "start": now, "last": now}
+            self._s[tok] = {"user": user.strip().lower(), "start": now, "last": now, "mark": mark}
         return tok
 
     def get(self, tok: str | None) -> str | None:
@@ -150,8 +158,14 @@ class Sessions:
             if now - s["last"] > SESSION_IDLE or now - s["start"] > SESSION_ABS:
                 self._s.pop(tok, None)
                 return None
+            if not self.current(s):
+                self._s.pop(tok, None)
+                return None
             s["last"] = now
             return s["user"]
+
+    def current(self, s: dict) -> bool:
+        return not self.stamp or self.stamp(s["user"]) == s["mark"]
 
     def logout(self, tok: str | None) -> None:
         with self._lock:

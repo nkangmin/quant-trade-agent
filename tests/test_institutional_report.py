@@ -107,7 +107,7 @@ def test_write_all_xlsx_nine_sheets(tmp_path):
     assert files["md"].name == "2026-03-10_daily.md" and files["html"].exists()
     z = zipfile.ZipFile(io.BytesIO(files["xlsx"].read_bytes()))
     sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet")]
-    assert len(sheets) == 10
+    assert len(sheets) == 11
 
 
 def test_missing_inputs_graceful_and_period():

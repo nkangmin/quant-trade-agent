@@ -1,0 +1,25 @@
+{
+ "hypothesis": "H0041",
+ "tier": "A",
+ "month_end": {
+  "slope": -0.1194,
+  "se": 0.0399,
+  "n": 119,
+  "p_one_sided": 0.0014
+ },
+ "placebo_mid_month": {
+  "slope": 0.0567,
+  "se": 0.0537,
+  "n": 119,
+  "p_one_sided": 0.8544
+ },
+ "pass": true,
+ "net_of_cost": {
+  "gross_bps": 23.8,
+  "cost_bps": 30.28,
+  "net_bps": -6.48,
+  "net_t": -0.57,
+  "n": 119
+ },
+ "note": "2016-2026 재사용 구간, 조정 종가. 기울기 판정은 비용 미반영, net_of_cost 는 사후 진단(사전등록 아님)"
+}

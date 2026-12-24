@@ -73,6 +73,7 @@ class FakeRouter:
 def _gemini_configured(monkeypatch):
     """기본은 키가 설정된 상태(로컬 환경과 무관). 미설정 시험은 개별로 끈다."""
     monkeypatch.setattr(gemini_client, "available", lambda: True)
+    monkeypatch.setenv("SOLO_CLAUDE", "0")      # 2사 융합 경로 시험. SOLO 기본값은 아래 별도 시험
 
 
 def _run(charts, router, tmp_path, **kw):
@@ -336,3 +337,20 @@ def test_phase_pre_and_fuse_no_duplicate_calls(charts, tmp_path):
     assert "arbitrate" not in later and not [t for t in later if t in ("event_parse", "corpus_macro")]
     assert out["results"]["NVDA"]["fused"]["families_present"] == ["claude", "gemini", "quant_core"]
     assert (tmp_path / "l.json").exists()
+
+
+def test_solo_claude_default_expects_only_claude(monkeypatch):
+    from scripts import llm_router
+    monkeypatch.delenv("SOLO_CLAUDE", raising=False)
+    assert llm_router.solo_claude() is True
+    assert "gemini" not in llm_router.fusion_expected_families()
+    monkeypatch.setenv("SOLO_CLAUDE", "0")
+    assert llm_router.solo_claude() is False
+
+
+def test_solo_claude_makes_no_gemini_call(charts, tmp_path, monkeypatch):
+    monkeypatch.setenv("SOLO_CLAUDE", "1")
+    rt = FakeRouter(claude=_belief_json(0.6, u=0.3), gemini=_belief_json(0.6, "gemini", u=0.3))
+    res = _run(charts, rt, tmp_path)
+    assert res["ok"] and "gemini" not in res["fused"]["families_present"]
+    assert "gemini" not in res["fused"]["families_missing"]

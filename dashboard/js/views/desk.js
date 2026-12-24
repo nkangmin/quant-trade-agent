@@ -2,7 +2,8 @@
 import { $, el, add, clear, button, usd, pct, dir, arrow, num, fx, stamp, table, kv, badge, muted, skeleton, changed, allocBar, sheet, FAM_KO, POD_KO } from "../ui.js";
 import { store } from "../store.js";
 
-export const RUN_KO = { queued: "대기열", running: "진행 중", waiting: "대기 중", completed: "완료", failed: "실패", cancelled: "중단", stale: "멈춤(오래됨)" };
+export
+const RUN_KO = { queued: "대기열", running: "진행 중", waiting: "대기 중", completed: "완료", failed: "실패", cancelled: "중단", stale: "멈춤(오래됨)" };
 const RUN_TYPE_KO = { replay: "과거 장 재생", paper: "실시간 모의투자", backtest: "백테스트", shadow: "섀도 운용" };
 
 const REGIME_TONE = { BULL: "bull", BEAR_CRASH: "bear", OVERHEATED: "warn", SIDEWAYS: "dim" };
@@ -12,7 +13,8 @@ const GROUPS = [["총괄", "chief"], ["분석", "analysis"], ["토론·투표", 
 const STATE_KO = { running: "작업 중", planned: "투입 예정", completed: "완료", vetoed: "거부", failed: "실패", cooldown: "쿨다운", idle: "미투입" };
 const stepOf = (id) => STEPS.find((s) => s[2].includes(id));
 
-export function createDesk({ api, els, openSymbol, openAgent, switchPod, styleOf, isActive, onAlerts }) {
+export
+function createDesk({ api, els, openSymbol, openAgent, switchPod, styleOf, isActive, onAlerts }) {
   let filter = "planned";
   let provider = "all";
   const PROV_IDS = [["provAll", "all"], ["provClaude", "claude"], ["provGemini", "gemini"], ["provAntigravity", "antigravity"], ["provCodex", "codex"]];

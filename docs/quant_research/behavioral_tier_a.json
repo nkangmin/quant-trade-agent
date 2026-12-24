@@ -1,0 +1,40 @@
+{
+ "hypothesis": "H0039",
+ "tier": "A",
+ "horizon_days": 21,
+ "names": 503,
+ "survivorship_biased": true,
+ "turnover_proxy": true,
+ "signals": {
+  "cgo_resid": {
+   "months": 96,
+   "ic": -0.011,
+   "t": -0.83,
+   "p": 0.7969,
+   "pass": false,
+   "e_last": 0.832,
+   "e_max": 1.0,
+   "e_reject": false
+  },
+  "high52": {
+   "months": 96,
+   "ic": -0.0218,
+   "t": -1.17,
+   "p": 0.8765,
+   "pass": false,
+   "e_last": 0.864,
+   "e_max": 1.0,
+   "e_reject": false
+  },
+  "max5": {
+   "months": 96,
+   "ic": 0.0295,
+   "t": 1.43,
+   "p": 0.9225,
+   "pass": false,
+   "e_last": 0.948,
+   "e_max": 1.0,
+   "e_reject": false
+  }
+ }
+}

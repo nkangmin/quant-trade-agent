@@ -94,6 +94,18 @@ def test_missing_is_empty(tmp_path):
     assert pc.build(tmp_path, NOW)["rows"] == []
 
 
+def test_flat_price_is_excluded_not_fatal(tmp_path):
+    world(tmp_path)
+    path = tmp_path / "charts" / "MSFT.json"
+    doc = json.loads(path.read_text())
+    doc["daily"] = [[r[0], 100, 100, 100, 100, r[5]] for r in doc["daily"]]
+    write(path, doc)
+    out = pc.build(tmp_path, NOW)
+    syms = {r["symbol"] for r in out["rows"]}
+    assert syms and "MSFT" not in syms, out["notes"]
+    assert any("MSFT" in n for n in out["notes"])
+
+
 def test_cme_uses_etf_proxy(tmp_path):
     world(tmp_path, symbols=("QQQ", "AAPL"))
     brief = json.loads((tmp_path / "anip_brief.json").read_text())
@@ -173,3 +185,26 @@ def test_futures_provenance_and_stop_tca(tmp_path, monkeypatch):
     futures_book.check_stops(state, {"MNQ": 94.0})
     rows = [json.loads(x) for x in (tmp_path / "tca_log.jsonl").read_text().splitlines()]
     assert rows[-1]["side"] == "SELL" and rows[-1]["decision_price"] == 95.0 and rows[-1]["total_tca_bps"] > 0
+
+
+def test_flat_only_in_common_window_is_excluded(tmp_path):
+    world(tmp_path)
+    for s in ("MSFT", "AAPL"):
+        path = tmp_path / "charts" / f"{s}.json"
+        doc = json.loads(path.read_text())
+        if s == "MSFT":   # 첫 봉만 다르고 이후 멈춤
+            doc["daily"] = [doc["daily"][0]] + [[r[0], 100, 100, 100, 100, r[5]] for r in doc["daily"][1:]]
+        else:             # 그 첫 봉은 공통 거래일에서 빠진다
+            doc["daily"] = doc["daily"][1:]
+        write(path, doc)
+    out = pc.build(tmp_path, NOW)
+    syms = {r["symbol"] for r in out["rows"]}
+    assert syms and "MSFT" not in syms, out["notes"]
+
+
+def test_earnings_blackout_uses_new_york_date(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pc.rc, "is_earnings_blackout", lambda d, today=None: bool(seen.append(today)))
+    world(tmp_path)
+    pc.build(tmp_path, datetime(2026, 12, 16, 1, tzinfo=timezone.utc))     # 뉴욕은 아직 12-15
+    assert seen and {d.isoformat() for d in seen} == {"2026-12-15"}

@@ -12,6 +12,7 @@ from fastapi import FastAPI  # noqa: E402
 from starlette.middleware.gzip import GZipMiddleware  # noqa: E402
 
 from web_api import routes  # noqa: E402
+import dashboard_auth  # noqa: E402
 from web_api.security import ApiError, Guard, Sessions, reply  # noqa: E402
 
 HOST = "127.0.0.1"
@@ -22,7 +23,7 @@ def create_app(auth_required: bool = True, admins_path: Path | None = None,
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)      # 로그인 없이 보이는 문서 화면을 만들지 않는다
     app.state.auth_required = auth_required
     app.state.admins_path = admins_path
-    app.state.sessions = Sessions()
+    app.state.sessions = Sessions(stamp=lambda u: dashboard_auth.stamp(u, admins_path))
     app.state.sse_interval, app.state.heartbeat, app.state.streams = sse_interval, heartbeat, 0
 
     @app.exception_handler(ApiError)

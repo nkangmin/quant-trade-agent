@@ -42,7 +42,7 @@ def model_for(tier: str) -> str:
 
 
 def available() -> bool:
-    return api_key() is not None
+    return not common.solo_claude() and api_key() is not None
 
 
 def thinking_config(tier: str) -> dict:
@@ -70,6 +70,8 @@ def _note_call() -> None:
 def generate(prompt: str, tier: str = "flash", json_mode: bool = True, http=None, max_tokens: int = 1024, temperature: float = 0.0,
              system_instruction: str | None = None, retry: bool = True) -> str:
     """텍스트를 돌려준다. 실패하면 GeminiError(kind). 키는 URL 이 아닌 헤더로 보낸다."""
+    if common.solo_claude():
+        raise GeminiError("SOLO_CLAUDE: 외부 AI 를 부르지 않는다", "no_key")
     key = api_key()
     if not key:
         raise GeminiError("GEMINI_API_KEY 없음", "no_key")

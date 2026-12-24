@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mode_playbook  # noqa: E402
 import modes  # noqa: E402
 import trade_journal  # noqa: E402
+import common  # noqa: E402
 from common import DATA, ROOT, load_json, save_json  # noqa: E402
 
 PY = sys.executable
@@ -224,13 +225,20 @@ def set_halt(on: bool) -> str:
         raise Refused("실전 장부의 정지는 웹 버튼으로 풀 수 없습니다.")
     else:
         names = (STATE_FILES[0],)
-    n = 0
-    for name in names:
-        st = load_json(DATA / name, None)
-        if st:
+    n, broken = 0, []
+    with common.ledger_lock():           # 집행 중인 주문의 저장이 정지를 덮어쓰지 않게
+        for name in names:
+            if not (DATA / name).exists():
+                continue
+            st = load_json(DATA / name, None)
+            if not isinstance(st, dict):
+                broken.append(name)        # 읽히지 않는 장부는 알리고, 나머지는 계속 처리한다
+                continue
             st["emergency_halt"] = on
             save_json(DATA / name, st)
             n += 1
+    if broken:
+        raise Refused(f"장부 손상으로 처리하지 못했습니다: {', '.join(broken)} (처리한 장부 {n}개)")
     if not n:
         raise Refused("장부 파일이 없습니다.")
     return "신규 주문을 중단했습니다 (보유 유지, 손절 감시는 계속)." if on else "긴급 정지를 해제했습니다."

@@ -35,6 +35,7 @@ LOSS_BUDGET = 0.028
 NA_MISSING = "자료 없음"            # 있어야 할 입력이 없다
 NA_PREOP = "미집계(운영 전)"        # 운용 이력이 없어 아직 쌓이지 않은 기록(시장 자료에는 쓰지 않는다)
 NA = NA_MISSING
+NA_UNSET = "미설정"                  # 설정·산출 경로가 아직 없는 값
 NA_SPY = "미집계(SPY 기록 전)"
 NO_HOLD = "보유 없음"
 NO_FILL = "체결 없음"
@@ -42,8 +43,8 @@ CME_CLASSES = (("equity_index", "주가지수"), ("metals", "금속"), ("energy"
 NC = "산출불가"
 UNATTR = "미귀속"
 SECTIONS = ["운용 총평", "성과·벤치마크", "성과 귀속", "리스크·꼬리", "국면·물리·통계",
-            "AI 인지 텔레메트리", "포지션·매매 매트릭스", "거버넌스·한계", "TCA·포드귀속"]
-SHEETS = ["표지", "총평", "성과", "귀속", "리스크", "국면", "AI텔레메트리", "포지션", "거버넌스", "TCA·포드귀속"]
+            "AI 인지 텔레메트리", "포지션·매매 매트릭스", "거버넌스·한계", "TCA·포드귀속", "포워드·프론티어리스크"]
+SHEETS = ["표지", "총평", "성과", "귀속", "리스크", "국면", "AI텔레메트리", "포지션", "거버넌스", "TCA·포드귀속", "포워드·프론티어리스크"]
 REGIME_CAP = {"BULL": 80, "OVERHEATED": 50, "SIDEWAYS": 60, "BEAR_CRASH": 20}
 
 
@@ -62,6 +63,9 @@ def _vix_parts(v):
     if isinstance(v, dict):
         c = _f(v.get("close", v.get("value", v.get("vix"))))
         return c, _f(v.get("avg20")), _f(v.get("percentile_1y"))
+    if isinstance(v, str):    # "20.38 (+1.2%)" 처럼 설명이 붙은 문자열은 앞의 숫자만
+        m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:\(.*\))?\s*", v)
+        v = m.group(1) if m else None
     return _f(v), None, None
 
 
@@ -318,7 +322,7 @@ def build_daily(date, state, nav, trades=None, benchmarks=None, telemetry=None, 
                          "target": _f(v.get("target")),
                          "rr": ((_f(v.get("target")) - px) / (px - _f(v.get("stop_loss")))) if (_f(v.get("target")) and _f(v.get("stop_loss")) and px > _f(v.get("stop_loss"))) else None,
                          "pnl": qty * (px - avg), "vol_known": bool(vol),
-                         "falsification": str(v.get("falsification_trigger") or NA), "family": v.get("model_family")})
+                         "falsification": _plain(v.get("falsification_trigger") or NA_UNSET), "family": v.get("model_family")})
     tot = sum(rc_raw.values())
     for row in pos_rows:
         row["risk_contrib"] = rc_raw[row["symbol"]] / tot if tot > 0 else None
@@ -353,9 +357,121 @@ def build_daily(date, state, nav, trades=None, benchmarks=None, telemetry=None, 
     d["alpha_dsl_stats"] = x.get("alpha_dsl_stats") or telemetry.get("alpha_dsl_stats") or {}
     d["watchdog_alerts"] = x.get("watchdog_alerts")
     d["pod"] = x.get("pod")
+    d["frontier"] = x.get("frontier")
     d["regime_rows"] = _regime_rows(x.get("regime_history"))
     d["summary"] = _summary(d)
     return _clean(d)
+
+
+# ---------------------------------------------------------------- 포워드·프론티어리스크(로컬 자료 읽기만)
+LEDGER_ERROR = "장부 오류"
+FORWARD_DAYS = 60
+
+
+def _dict(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def _show(v, fmt=num) -> str:
+    return NA if _f(v) is None else fmt(_f(v))
+
+
+def _forward_summary(date, data: Path) -> dict | None:
+    """평가일까지의 전진검증 성적. 기록이 없으면 None, 장부가 깨졌으면 error(보고서는 계속 만든다)."""
+    try:
+        import forward_tracker as ft
+    except ImportError as e:
+        log.warning("forward_tracker 를 불러오지 못함: %s", e)
+        return None
+    try:
+        rows = ft.verify(data / "research" / "forward_ledger.jsonl")
+        rows = [r for r in rows if r["date"] <= str(date)]
+        if not rows:
+            return None
+        sb = ft.scoreboard(rows)
+        return {"day": sb["window"], **{k: sb.get(k) for k in ("status", "missed_days", "net", "mdd", "vol", "tbill", "qqq")}}
+    except Exception as e:  # noqa: BLE001  장부 손상·형식 오류 모두 '장부 오류'
+        log.warning("전진검증 장부 오류: %s", e)
+        return {"error": LEDGER_ERROR}
+
+
+def frontier_inputs(date, data: Path | None = None) -> dict:
+    """전진검증 장부·포트폴리오 진단·알파랩 V5 요약. 없는 항목은 None."""
+    data = Path(data) if data else DATA
+    opt = _dict(_load(data / "portfolio_opt.json"))
+    lab = _dict(_load(data / "research" / "alpha_lab_v5_result.json"))
+    hyps = []
+    for key, h in _dict(lab.get("hypotheses")).items():
+        h = _dict(h)
+        gate = _dict(h.get("gauntlet"))
+        checks = _dict(gate.get("checks"))
+        net = _dict(_dict(h.get("primary_stats")).get("net_1x"))
+        hyps.append({"label": str(h.get("label") or key), "name": str(h.get("name") or NA), "skipped": bool(h.get("skipped")),
+                     "passed": gate.get("passed"), "sharpe": net.get("sharpe"), "mdd": net.get("mdd"),
+                     **{k: _dict(checks.get(k)).get("value") for k in ("psr", "dsr", "pbo", "spa")}})
+    return {"forward": _forward_summary(date, data),
+            "diagnostics": _dict(opt.get("diagnostics")) or None, "diagnostics_ts": opt.get("ts"),
+            "lab": {"ts": lab.get("ts"), "holdout_reused": lab.get("holdout_reused"), "rows": hyps} if hyps else None}
+
+
+def _forward_text(fw) -> str:
+    if not fw:
+        return NA
+    return fw.get("error") or f"Day {fw['day']}/{FORWARD_DAYS} · {fw.get('status') or NA}"
+
+
+def _frontier_blocks(fr) -> list:
+    fr = _dict(fr)
+    fw = fr.get("forward")
+    rows = [["전진검증", _forward_text(fw)]]
+    if fw and not fw.get("error"):
+        one = lambda v: pct(v, 1, False)  # noqa: E731
+        rows += [["누락 거래일", str(fw.get("missed_days", NA))], ["누적 순수익", _show(fw.get("net"), pct)],
+                 ["최대 낙폭", _show(fw.get("mdd"), pct)], ["연율 변동성", _show(fw.get("vol"), one)],
+                 ["같은 구간 T-bill", _show(fw.get("tbill"), pct)], ["같은 구간 QQQ", _show(fw.get("qqq"), pct)]]
+    blocks = [_tbl(["전진검증(모의)", "값"], rows)]
+
+    diag = _dict(fr.get("diagnostics"))
+    if not diag:
+        blocks.append(_tbl(["프론티어 리스크", "값"], [["포트폴리오 진단", NA]]))
+    else:
+        gz = _dict(diag.get("drawdown_cushion"))
+        ok = bool(gz.get("available"))       # 입력이 없을 때의 배수 1 은 측정값이 아니다
+        blocks.append(_tbl(["프론티어 리스크", "값"], [
+            ["진단 생성 시각", str(fr.get("diagnostics_ts") or NA)],
+            ["GZ 낙폭 쿠션 배수", _show(gz.get("multiplier"), num) if ok else NA],
+            ["GZ 기준 낙폭", _show(gz.get("drawdown"), lambda v: pct(v, 1, False)) if ok else NA]]))
+        tail, jump, width = (_dict(diag.get(k)) for k in ("tail_dependence", "jump_ratio", "conformal_width"))
+
+        def lam(sym, name):
+            x = _dict(_dict(tail.get(sym)).get(name))
+            return NA if _f(x.get("lambda_L")) is None else f"{num(_f(x['lambda_L']))} ({x.get('with') or NA})"
+
+        share = lambda v: pct(v, 1, False)  # noqa: E731
+        syms = sorted(set(tail) | set(jump) | set(width))
+        blocks.append(_tbl(["종목", "λ_L Student-t(상대)", "λ_L Clayton(상대)", "점프 비율", "conformal 90% 폭"],
+                           [[s, lam(s, "student_t"), lam(s, "clayton"), _show(jump.get(s), share), _show(width.get(s), share)]
+                            for s in syms] or [[NA, "", "", "", ""]]))
+
+    lab = _dict(fr.get("lab"))
+    hyps = lab.get("rows") or []
+    if not hyps:
+        blocks.append(_tbl(["알파랩 V5", "값"], [["결과", NA]]))
+        return blocks
+    passed = sum(h.get("passed") is True for h in hyps)
+    note = " 홀드아웃 구간은 재사용되어 새 표본 밖 증거가 아닙니다." if lab.get("holdout_reused") else ""
+    blocks.append(_para(f"알파랩 V5({str(lab.get('ts') or NA)[:10]}): {len(hyps)}개 가설 중 관문 통과 {passed}개.{note}"))
+    stats = [(k, ko) for k, ko in (("sharpe", "순 Sharpe"), ("mdd", "MDD"), ("psr", "PSR"), ("dsr", "DSR"), ("pbo", "PBO"), ("spa", "SPA p"))
+             if any(_f(h.get(k)) is not None for h in hyps)]
+
+    def verdict(h):
+        if h.get("skipped"):
+            return "건너뜀"
+        return {True: "통과", False: "기각"}.get(h.get("passed"), NA)
+
+    blocks.append(_tbl(["가설", "이름", "판정"] + [ko for _, ko in stats],
+                       [[h["label"], h["name"], verdict(h)] + [_show(h.get(k), pct if k == "mdd" else num) for k, _ in stats] for h in hyps]))
+    return blocks
 
 
 def _regime_rows(history) -> list[list]:
@@ -492,11 +608,12 @@ def _sections(d) -> list[tuple[str, list]]:
     refused = [k for k, v in syms.items() if _f(v.get("kelly")) is not None and _f(v["kelly"]) <= 0]
     vetoes = tel.get("vetoes_today") or []
     jbs = tel.get("jsd_by_symbol") or {}
+    no_jsd = NA_UNSET if empty == NA_MISSING else empty
     tele = [_tbl(["항목", "값"], [
         ["가설 생성/기각/통과", " / ".join(str(hyp.get(k, NA)) for k in ("generated", "rejected", "passed")) if hyp else empty],
         ["그림자/승격", f"{hyp.get('shadow', NA)} / {hyp.get('promoted', NA)}" if hyp else empty],
-        ["Claude–Gemini JSD 평균", num(tel.get("jsd_mean"), 3) if _f(tel.get("jsd_mean")) is not None and tel.get("jsd_by_symbol") != {} else empty],
-        ["종목별 JSD", ", ".join(f"{k} {num(v, 3)}" for k, v in sorted(jbs.items())) if jbs else empty],
+        ["레드팀 JSD 평균", num(tel.get("jsd_mean"), 3) if _f(tel.get("jsd_mean")) is not None and tel.get("jsd_by_symbol") != {} else no_jsd],
+        ["종목별 레드팀 JSD", ", ".join(f"{k} {num(v, 3)}" for k, v in sorted(jbs.items())) if jbs else no_jsd],
         ["반증으로 축소된 주문(스트레스 승수<1)", ", ".join(reduced) or "없음" if syms else empty],
         ["반증으로 거부된 주문(켈리≤0)", ", ".join(refused) or "없음" if syms else empty],
         ["VETO 내역", "; ".join(_plain(v) for v in vetoes) if vetoes else ("없음" if tel else empty)],
@@ -510,7 +627,7 @@ def _sections(d) -> list[tuple[str, list]]:
     pr = d["positions"]
     pos_tbl = _tbl(["종목", "비중", "위험기여도", "진입", "현재", "손절", "목표", "손익비", "평가손익", "가설 무효화 조건"],
                    [[x["symbol"], pct(x["weight"], 1, False), pct(x["risk_contrib"], 1, False) if x["risk_contrib"] is not None else NC,
-                     usd(x["entry"]), usd(x["last"]), usd(x["stop"]) if x["stop"] else NA, usd(x["target"]) if x["target"] else NA,
+                     usd(x["entry"]), usd(x["last"]), usd(x["stop"]) if x["stop"] else NA_UNSET, usd(x["target"]) if x["target"] else NA_UNSET,
                      num(x["rr"]) if x["rr"] is not None else NA, usd(x["pnl"]), x["falsification"]] for x in pr] or [[NO_HOLD] + [""] * 9])
     cme = d.get("cme_exposure")
     blk = [pos_tbl, _tbl(["CME 선물 자산군", "명목 노출(USD)"], [[ko, usd(cme.get(k))] for k, ko in CME_CLASSES] if cme else [[NA, ""]])]
@@ -532,6 +649,7 @@ def _sections(d) -> list[tuple[str, list]]:
     gov += _narrative_fallback_blocks(d)
     out.append((SECTIONS[7], gov))
     out.append((SECTIONS[8], _v5_blocks(d, empty)))
+    out.append((SECTIONS[9], _frontier_blocks(d.get("frontier"))))
     return out
 
 
@@ -776,6 +894,13 @@ def render_xlsx(d, path) -> Path:
     return path
 
 
+def _frontier_line(fr) -> str:
+    """텔레그램용 한 줄."""
+    fr = _dict(fr)
+    gz = _dict(_dict(fr.get("diagnostics")).get("drawdown_cushion"))
+    return f"포워드 {_forward_text(fr.get('forward'))} / GZ 배수 {_show(gz.get('multiplier')) if gz.get('available') else NA}"
+
+
 def render_telegram(d) -> str:
     """주인님 앞 브리핑(10~14줄)."""
     p, t, b = d["perf"], d["trades"], d["benchmarks"]
@@ -796,8 +921,10 @@ def render_telegram(d) -> str:
           f"Sharpe {num(p.get('sharpe'))} / MDD {_or(p.get('mdd'), pct)} / 손실 예산(-2.8%) 사용률 {_or(p.get('loss_budget_used'), one)}",
           f"승률 {_or(t.get('win_rate'), one, NC)} / PF {num(t.get('profit_factor'))}",
           f"보유 {len(d['positions'])}종목 / 주식 비중 {one(d.get('exposure'))}",
-          f"TCA {tca}",
-          f"{note} 수익은 보장되지 않습니다."]
+          f"TCA {tca}"]
+    if d.get("frontier"):
+        L[-1] += f" · {_frontier_line(d['frontier'])}"  # 줄 수 제한 때문에 TCA 줄에 붙인다
+    L.append(f"{note} 수익은 보장되지 않습니다.")
     return "\n".join(L[:14])
 
 
@@ -885,12 +1012,13 @@ def _period(kind, date, nav, regime_history, alpha, calib_history, benchmarks, d
           "microstructure_summary": x.get("microstructure_summary") or {}, "alpha_dsl_stats": x.get("alpha_dsl_stats") or {},
           "watchdog_alerts": None if x.get("watchdog_alerts") is None else within(x["watchdog_alerts"], "ts")}
     sec.insert(len(sec) - 1, (SECTIONS[8], _v5_blocks(v5, NA_PREOP if not p["n_days"] and not tr else NA)))
+    sec.insert(len(sec) - 1, (SECTIONS[9], _frontier_blocks(x.get("frontier"))))
     series = {"dates": [x[0] for x in seg], "equity": [x[1] for x in seg]}
     if seg:
         ev = np.array(series["equity"])
         series["dd"] = [float(x) for x in ev / np.maximum.accumulate(ev) - 1]
     return _clean({"kind": kind, "date": str(date), "title": f"{title} {date}", "metrics": {k: v for k, v in p.items() if k not in ("returns", "dates")},
-                   **v5, "sections": sec, "series": series, "regime_rows": [list(x) for x in chart_rows], "regime_transitions": trans})
+                   **v5, "frontier": x.get("frontier"), "sections": sec, "series": series, "regime_rows": [list(x) for x in chart_rows], "regime_transitions": trans})
 
 
 def build_weekly_memo(date, nav, regime_history=None, alpha=None, calib_history=None, benchmarks=None, trades=None, extras=None) -> dict:
@@ -1153,7 +1281,7 @@ def _build_daily_report(date, mode, narrative, router, outdir):
     path = DATA / ("portfolio_state_live.json" if mode == "live" else "portfolio_state.json")
     state = common.load_state(path)
     d = build_daily(date, state, nav, trades, bm, _load(DATA / "telemetry.json", {}), _load(DATA / "anip_bus" / "latest.json", {}), mode, _load(DATA / "integrity.json"),
-                    extras={**telemetry_mod.v5_inputs(DATA, date), "pod": modes.get_pod(DATA / "mode.json"), "regime_history": _history(date)[-21:]})
+                    extras={**telemetry_mod.v5_inputs(DATA, date), "pod": modes.get_pod(DATA / "mode.json"), "regime_history": _history(date)[-21:], "frontier": frontier_inputs(date)})
     if narrative:
         apply_narrative(d, router)
     files = write_all(d, outdir)
@@ -1172,7 +1300,8 @@ def _build_period_report(kind, date, mode, narrative, router, outdir):
     if not cal and tel.get("model_scores"):
         cal = [dict(tel, date=date)]
     alpha = tel.get("hypotheses") or next((r["hypotheses"] for r in reversed(hist) if r.get("hypotheses")), None)
-    m = (build_weekly_memo if kind == "weekly" else build_monthly_letter)(date, nav, reg, alpha, cal, bm, trades, telemetry_mod.v5_inputs(DATA, date))
+    m = (build_weekly_memo if kind == "weekly" else build_monthly_letter)(date, nav, reg, alpha, cal, bm, trades,
+                                                                          {**telemetry_mod.v5_inputs(DATA, date), "frontier": frontier_inputs(date)})
     if narrative:
         apply_narrative(m, router)
     m["book"] = "실전" if mode == "live" else "모의"
@@ -1182,6 +1311,11 @@ def _build_period_report(kind, date, mode, narrative, router, outdir):
     md.write_text(render_period_markdown(m), encoding="utf-8")
     ht.write_text(render_period_html(m), encoding="utf-8")
     return m, [str(md), str(ht)]
+
+
+def _period_brief(m) -> str:
+    brief = render_period_telegram(m)
+    return f"{brief}\n\n{_frontier_line(m['frontier'])}" if m.get("frontier") else brief
 
 
 def _send(summary, files, send_fn, doc_fn, tag=""):
@@ -1226,7 +1360,7 @@ def deliver(date=None, send=True, send_fn=None, narrative=False, *, router=None,
             if check(date):
                 m, fs = _build_period_report(kind, date, mode, narrative, router, outdir)
                 files += fs
-                briefs.append(render_period_telegram(m))
+                briefs.append(_period_brief(m))
                 extras.append("주간 메모" if kind == "weekly" else "월간 서한")
         except Exception as e:      # noqa: BLE001
             log.warning("%s 생성 실패: %s: %s", kind, type(e).__name__, e)
@@ -1255,7 +1389,7 @@ def main(argv=None) -> int:
         summary = render_telegram(d)
     else:
         m, files = _build_period_report(a.kind, date, a.mode, a.narrative, None, None)
-        summary = render_period_telegram(m)
+        summary = _period_brief(m)
     print("\n".join(files))
     if not a.no_send:
         _send(summary, files, None, None, f"{date} ")

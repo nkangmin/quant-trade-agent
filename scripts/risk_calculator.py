@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (ATTACK, DATA, MAX_SINGLE_WEIGHT, MDD_BUY_BLOCK, REGIME_CAPS,  # noqa: E402
                     RISK_ASSETS, equity, load_json, load_state)
 import modes
+from safety import NYSE_HOLIDAYS  # noqa: E402
 import risk_policy  # noqa: E402
+from safety import NY  # noqa: E402
 
 EARNINGS_BLACKOUT_DAYS = 2  # D-2 ~ D-Day
 ANIP_MAX_AGE_H = 6          # 이보다 오래된 ANIP 버스 항목은 무시한다(영향 없음)
@@ -68,14 +71,14 @@ def anip_violations(orders: list, val: dict, total: float, base_cap, now: dateti
 
 
 def business_days_until(target: date, today: date) -> int:
-    """today -> target 까지 평일 수 (오늘=0). 과거면 음수. (미국 공휴일은 반영하지 않는 보수적 근사)"""
+    """today -> target 까지 거래일 수 (오늘=0, 주말·NYSE 휴장일 제외). 과거면 음수."""
     if target == today:
         return 0
     step = 1 if target > today else -1
     d, n = today, 0
     while d != target:
         d += timedelta(days=step)
-        if d.weekday() < 5:
+        if d.weekday() < 5 and d.isoformat() not in NYSE_HOLIDAYS.get(d.year, ()):
             n += step
     return n
 
@@ -103,6 +106,13 @@ def position_size(equity_usd: float, price: float, stop_pct: float,
     return max(int(min(by_risk, by_weight)), 0)
 
 
+def _finite(v) -> bool:
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
 def current_mdd(state: dict, prices: dict | None = None) -> float:
     eq = equity(state, prices)
     peak = max(float(state.get("peak_equity", eq)), eq)
@@ -122,7 +132,7 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
     proposal: {"orders":[{ticker, side, qty, limit_price, stop_loss, target}]}
     market: {"regime": str, "prices": {T: px}, "earnings": {T: 'YYYY-MM-DD'}}"""
     violations: list[str] = []
-    today = today or date.today()
+    today = today or (datetime.now(NY).date() if NY is not None else date.today())
     regime = market.get("regime", "BEAR_CRASH")
     prices = {**state.get("last_prices", {}), **market.get("prices", {})}
     earnings = dict(market.get("earnings", {}))
@@ -155,6 +165,34 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
 
     cash = float(state["cash_usd"])
     positions = {t: dict(p) for t, p in state["positions"].items()}
+    # NaN 은 모든 비교를 거짓으로 만들어 한도를 통과시킨다: 매수가 있으면 계좌·보유 시세 값이 정상인지 먼저 본다
+    if any(str(o.get("side", "")).upper() == "BUY" for o in orders):
+        held_px = [prices.get(t, p.get("avg_price")) for t, p in positions.items()]
+        nums = [cash, *(state[k] for k in ("peak_equity", "prev_equity") if state.get(k) is not None),
+                *(p.get("qty") for p in positions.values())]
+        if not (all(_finite(n) for n in nums) and all(_finite(x) and float(x) > 0 for x in held_px)):
+            violations.append("계좌·보유 시세에 비정상 값(NaN/Inf/0 이하): 신규 매수 차단")
+        unpriced = sorted(t for t in positions if t not in prices)     # 매입가로 평가하면 손실이 가려진다
+        if unpriced:
+            violations.append(f"보유 종목 시세 없음({', '.join(unpriced)}): 신규 매수 차단")
+        # 시각 기록이 없는 옛 장부는 통과. 4일 = 주말 + 휴장 하루
+        seen = state.get("last_prices_at") or {}
+        asof = market.get("price_asof") or market.get("date")
+        seen = {**seen, **dict.fromkeys(market.get("prices", {}), asof)}
+
+        def old(d) -> bool:
+            try:
+                return not -1 <= (today - date.fromisoformat(str(d)[:10])).days <= 4   # 미래 날짜도 거부(KST 수집은 하루 앞섬)
+            except ValueError:                                    # 깨진 날짜는 오래된 것으로 본다
+                return True
+        stale = sorted(t for t in positions if seen.get(t) is not None and old(seen[t]))
+        if stale:
+            violations.append(f"보유 종목 시세 오래됨({', '.join(stale)}): 신규 매수 차단")
+        if asof is not None and old(asof):     # 보유가 없어도 낡은 자료로는 사지 않는다
+            violations.append(f"시장 자료 오래됨({asof}): 신규 매수 차단")
+        dated = str(market.get("date") or "")[:10]     # price_asof 가 정상이어도 date 가 미래면 거부
+        if dated > (today + timedelta(days=1)).isoformat():
+            violations.append(f"시장 자료 날짜가 미래({dated}): 신규 매수 차단")
     mdd = current_mdd(state, prices)
     buys_present = any(o.get("side", "").upper() == "BUY" for o in orders)
 
@@ -165,8 +203,9 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
     for o in sorted(orders, key=lambda x: 0 if x.get("side", "").upper() == "SELL" else 1):
         t, side = o.get("ticker"), o.get("side", "").upper()
         qty = float(o.get("qty", 0))
-        px = float(o.get("limit_price") or prices.get(t, 0))
-        if qty <= 0 or px <= 0:
+        lim = o.get("limit_price")
+        px = float(prices.get(t, 0) if lim is None or lim == "" else lim)      # 0 은 시세로 대체하지 않고 오류
+        if not (_finite(qty) and _finite(px)) or qty <= 0 or px <= 0:
             violations.append(f"{t}: 수량/가격 오류")
             continue
         if universe is not None and side == "BUY" and t not in universe:
@@ -188,7 +227,14 @@ def validate_orders(proposal: dict, state: dict, market: dict, today: date | Non
                 violations.append(f"{t}: 실적 발표 D-2 블랙아웃 — 신규 매수 차단 ({earnings.get(t)})")
                 continue
             sl = o.get("stop_loss")
-            if not sl or float(sl) <= 0 or float(sl) >= px:
+            now_px = market.get("prices", {}).get(t)
+            if now_px is not None and not (_finite(now_px) and float(now_px) > 0):
+                violations.append(f"{t}: 현재가 비정상({now_px}): 신규 매수 차단")
+            elif now_px is not None and sl and _finite(sl) and float(now_px) <= float(sl):
+                violations.append(f"{t}: 현재가 ${float(now_px):,.2f} 가 이미 손절가 이하(갭 하락): 신규 매수 차단")
+            if o.get("target") and not _finite(o.get("target")):
+                violations.append(f"{t}: 목표가 비정상")
+            if not sl or not _finite(sl) or float(sl) <= 0 or float(sl) >= px:
                 violations.append(f"{t}: 손절가 누락/비정상 (stop_loss < 진입가 필수)")
             elif mc:
                 dist = (px - float(sl)) / px
@@ -323,7 +369,7 @@ def main(argv=None) -> int:
         try:       # 감사 기록 실패가 판정을 바꾸지 않는다 (telemetry._vetoes_today 가 집계)
             import trade_journal
             trade_journal.record({"status": "VETO", "kind": "risk_veto", "mode": mode,
-                                  "symbol": ",".join(sorted({str(o.get("symbol", "")) for o in proposal.get("orders", []) if o.get("symbol")}))[:60],
+                                  "symbol": ",".join(sorted({str(o.get("ticker") or o.get("symbol")) for o in proposal.get("orders", []) if o.get("ticker") or o.get("symbol")}))[:60],
                                   "reason": "; ".join(str(x) for x in res.get("violations", []))[:300]})
         except Exception:       # noqa: BLE001
             pass

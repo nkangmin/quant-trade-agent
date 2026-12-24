@@ -22,7 +22,7 @@ import scheduler
 import trade_journal
 import usage_board
 import web_control
-from web_api import sse
+from web_api import sse, v12
 from web_api.security import (ApiError, check_csrf, current_user, reply, require_user, require_user_passive,
                               session_cookie, token)
 from web_api import security
@@ -126,7 +126,8 @@ def setup(request: Request, body: dict = Depends(post_body)):
     """처음 한 번: 관리자가 하나도 없을 때, 이 맥 자신(루프백·프록시 아님)에서만 첫 계정을 만든다."""
     st = request.app.state
     ip = request.client.host if request.client else "?"
-    if ip not in ("127.0.0.1", "::1") or security.proxied(request.headers):
+    local_host = security.host_name(request.headers.get("host", "")) in security.LOCAL_NAMES
+    if ip not in ("127.0.0.1", "::1") or not local_host or security.proxied(request.headers):
         return reply({"error": "local_only"}, 403)
     user, pw = str(body.get("user", ""))[:40], str(body.get("password", ""))[:200]
     with _login_lock:
@@ -213,7 +214,7 @@ async def stream(request: Request):
     if st.streams >= sse.MAX_STREAMS:
         return reply({"error": "too_many_streams"}, 503)
     view = _view(request)
-    return StreamingResponse(sse.stream(st, lambda: current_user(request, touch=False) is not None
+    return sse.CountedResponse(st, sse.stream(st, lambda: current_user(request, touch=False) is not None
                                         and (not st.auth_required or bool(dashboard_auth.load_admins(st.admins_path))),
                                         lambda: snapshot_payload(view)),
                              media_type="text/event-stream",
@@ -365,6 +366,11 @@ def watchdog():
 @get(api, "/api/research")
 def research():
     return reply(research_view.build(d.ROOT))
+
+
+@get(api, "/api/v12")
+def v12_panel():
+    return reply(v12.build(d.DATA, d._read_path))
 
 
 @get(api, "/api/alpha_dsl")

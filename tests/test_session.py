@@ -2,7 +2,7 @@ import io
 import json
 import sys
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -126,6 +126,40 @@ def test_exits_sell_and_journal(monkeypatch):
     assert out[0]["why"] == "손절" and not common.load_state()["positions"] and tj.load(tj.trade_date())[0]["side"] == "SELL"
 
 
+def test_breaker_keeps_selling_after_recovery_and_relaunches_to_liquidate(monkeypatch):
+    state = common.default_state(1000)
+    state["positions"] = {"BBB": {"qty": 1, "avg_price": 100, "stop_loss": 50, "opened": NOW.date().isoformat()}}
+    monkeypatch.setattr(common, "load_state", lambda path=None: json.loads((common.DATA / "s.json").read_text()))
+    monkeypatch.setattr(common, "save_state", lambda s, path=None: (common.DATA / "s.json").write_text(json.dumps(s)))
+    common.save_state(state)
+    session.write(active=True, mode="beast", start_equity=1000, breaker=True)       # 당일 수익률은 손실 한도 밖으로 회복
+    out = session.run_exits({"BBB": 100.0}, {}, NOW)
+    assert out and out[0]["why"].startswith("손실 차단기")
+
+    monkeypatch.setattr(common, "load_env", lambda: None)
+    monkeypatch.setattr(session, "halted_today", lambda now=None: True)
+    monkeypatch.setattr(session, "is_active", lambda: False)
+    monkeypatch.setattr(session, "market_open_local", lambda now=None: (False, "휴장일"))
+    common.save_state(state)                                                        # 보유분이 남아 있으면 차단 거부가 아니라 다음 검사로 간다
+    with pytest.raises(ValueError, match="휴장"):
+        session.launch()
+    common.save_state({**state, "positions": {}, "futures": [{"symbol": "ES", "side": "BUY"}]})     # 선물만 남아도 청산하러 켠다
+    with pytest.raises(ValueError, match="휴장"):
+        session.launch()
+    common.save_state({**state, "positions": {}})
+    with pytest.raises(ValueError, match="차단기"):
+        session.launch()
+
+
+def test_loss_review_runs_once_per_breaker_day(monkeypatch):
+    monkeypatch.setattr(session, "halted_today", lambda now=None: True)
+    monkeypatch.setattr(session.usage, "check", lambda now: None)
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setattr(session, "run_chief", lambda *a: True)
+    session.save_json(common.DATA / "breaker_day.json", {"date": "2026-11-25", "return": -0.03})
+    assert session.loss_review() and not session.loss_review()
+
+
 def test_catalyst_tags_and_nasdaq_filter():
     assert "경영진" in catalyst_scan.classify("Acme CEO resigns amid probe")
     assert "루머" in catalyst_scan.classify("Acme reportedly in talks to buy Beta")
@@ -151,11 +185,11 @@ def test_letter_and_holdings_sheet():
     assert "[스윙]" in text and text.count("[스윙]") == 2 and "예상 매도" in text and "눌림목 반등" in text and "12-02" in text
     assert "BlackRock" not in text and len(text) < 4000
     assert "QUANT TRADE AGENT · 일일 운용 보고서" in text and "손실 예산 -2.8%" in text and "이익 목표 +5.0%" in text
-    assert "손절 $95.00 · 목표 $105.00" in text and "손절 자료 없음 · 목표 자료 없음" in text and "무효화 조건: 자료 없음" in text
+    assert "손절 $95.00 · 목표 $105.00" in text and "손절 미설정 · 목표 미설정" in text and "무효화 조건: 미설정" in text
     assert "실현손익          체결 없음" in text and "집행 품질(TCA)    체결 없음" in text and "운용 pod 자료 없음" in text
     fill = [{"side": "BUY", "ticker": "KO", "qty": 1, "price": 98.0}]
     traded = letter.build(state, {}, {"start_equity": 1000}, fill, pod="micro", tca_rows=[{"total_tca_bps": 4.0}])
-    assert "평균 +4.0bps (1건)" in traded and "운용 pod 단타" in traded and "국면 자료 없음 · VIX 자료 없음" in traded
+    assert "평균 +4.0bps (1건)" in traded and "운용 pod 단타" in traded and "국면 미설정 · VIX 미설정" in traded
     z = zipfile.ZipFile(io.BytesIO(tj.build_xlsx("2026-11-25", state)))
     book = z.read("xl/workbook.xml").decode()
     sheet = z.read("xl/worksheets/sheet2.xml").decode()
@@ -222,7 +256,7 @@ def test_finalize_calls_calibrate_then_deliver_and_isolates_failures(monkeypatch
     monkeypatch.setattr(session, "notify", lambda *a, **k: None)
     monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
     _fake_mod(monkeypatch, "calibrate_outcomes", run=lambda now=None: calls.append("calibrate") or {})
-    _fake_mod(monkeypatch, "institutional_report", deliver=lambda date=None, send=True, narrative=False: calls.append(f"deliver:{send}:{narrative}") or [])
+    _fake_mod(monkeypatch, "institutional_report", deliver=lambda date=None, send=True, narrative=False, **k: calls.append(f"deliver:{send}:{narrative}") or [])
     session.write(active=True, mode="beast", start_equity=1000)
     session.finalize("정규장 마감")
     assert calls.index("deliver:True:True") > calls.index("calibrate")
@@ -285,3 +319,108 @@ def test_run_round_skips_cognitive_without_candidates_but_refreshes_telemetry(mo
     _fake_mod(monkeypatch, "telemetry", refresh=lambda today=None: order.append("telemetry") or {})
     assert session.run_round(1, "long", script=lambda *a, **k: None, runner=lambda *a: 0) == session.SKIPPED
     assert order == ["telemetry"]
+
+
+def _finalize_box(monkeypatch, deliver, script_ok):
+    calls = []
+    monkeypatch.setattr(session, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(session.log_step, "stage", lambda *a, **k: None)
+    monkeypatch.setattr(session, "_calibrate_step", lambda: None)
+    _fake_mod(monkeypatch, "institutional_report", deliver=deliver)
+    session.write(active=True, mode="beast", start_equity=1000, report_date=None)
+    return calls, (lambda *a, **k: calls.append(a[0]) or (script_ok if a[0] == "send_telegram.py" else True))
+
+
+def test_report_date_only_after_real_delivery(monkeypatch):
+    def unsent(date=None, send=True, narrative=False, send_fn=None, **k):
+        return ["r.xlsx"]                                                 # 파일은 만들었지만 요약 전송 실패(예외를 삼킴)
+    calls, script = _finalize_box(monkeypatch, unsent, script_ok=False)
+    session.finalize("정규장 마감", script=script)
+    assert "send_telegram.py" in calls and session.read().get("report_date") is None      # 폴백도 실패: 기록 안 함
+    calls, script = _finalize_box(monkeypatch, unsent, script_ok=True)
+    session.finalize("정규장 마감", script=script)
+    assert session.read().get("report_date")                              # 폴백 성공: 기록
+
+
+def test_same_day_report_deduped_for_any_reason(monkeypatch):
+    sent = []
+
+    def ok(date=None, send=True, narrative=False, send_fn=None, **k):
+        send_fn("요약")                                                   # 가짜 send_telegram 으로 실제 전송 성공
+        sent.append(1)
+        return ["r.xlsx"]
+    _fake_mod(monkeypatch, "send_telegram", send_telegram=lambda text: 1)
+    calls, script = _finalize_box(monkeypatch, ok, script_ok=True)
+    session.finalize("정규장 마감", script=script)
+    assert session.read().get("report_date") and sent == [1]
+    session.write(active=True)
+    session.finalize("일일 손실 한도", script=script)                    # 다른 사유라도 같은 날 두 번 보내지 않는다
+    assert sent == [1] and "send_telegram.py" not in calls
+
+
+def test_breaker_flattens_futures_after_recovery_and_keeps_session_alive(monkeypatch):
+    import futures_book
+    state = common.default_state(1000)
+    state["futures"] = [{"symbol": "MNQ"}]
+    seen = {}
+    monkeypatch.setattr(common, "is_paper", lambda: True)
+    monkeypatch.setattr(common, "load_state", lambda path=None: state)
+    monkeypatch.setattr(common, "save_state", lambda s, path=None: None)
+    monkeypatch.setattr(session, "yahoo_prices", lambda syms: {})
+    monkeypatch.setattr(session, "falsified", lambda *a: {})
+    monkeypatch.setattr(session, "day_return", lambda *a: -0.01)      # 손실 한도 밖으로 회복
+    monkeypatch.setattr(futures_book, "guard_cycle", lambda st, p, day_ret, br, d: seen.update(r=day_ret <= -br) or [])
+    session.write(active=True, start_equity=1000, breaker=True)
+    session.run_futures(NOW)
+    assert seen["r"] and session.holding(state) and not session.holding({"positions": {}, "futures": []})
+
+
+def test_run_loop_waits_until_futures_are_flat_after_breaker(monkeypatch):
+    state = common.default_state(1000)
+    state["futures"] = [{"symbol": "MNQ"}]
+    passes, reviews, reasons = [], [], []
+
+    def close_on_second_pass(now):
+        passes.append(1)
+        if len(passes) == 2:
+            state["futures"] = []
+        return []
+    for name in ("load_env", "save_state"):
+        monkeypatch.setattr(common, name, lambda *a, **k: None)
+    monkeypatch.setattr(common, "is_paper", lambda: True)
+    monkeypatch.setattr(common, "load_state", lambda path=None: state)
+    monkeypatch.setattr(common, "equity", lambda *a: 1000.0)
+    for name in ("_script", "notify", "open_notice", "breaker_notice"):
+        monkeypatch.setattr(session, name, lambda *a, **k: "")
+    for name in ("new_cycle", "stage", "say", "save_json"):
+        monkeypatch.setattr(session.log_step, name, lambda *a, **k: None)
+    monkeypatch.setattr(session, "halted_today", lambda now=None: True)
+    monkeypatch.setattr(session, "market_open_local", lambda now=None: (True, ""))
+    monkeypatch.setattr(session, "close_time", lambda d: NOW + timedelta(hours=1))
+    monkeypatch.setattr(session, "fetch_prices", lambda *a: {})
+    monkeypatch.setattr(session, "run_exits", lambda *a, **k: [])
+    monkeypatch.setattr(session, "run_futures", close_on_second_pass)
+    monkeypatch.setattr(session, "day_return", lambda *a: -0.01)
+    monkeypatch.setattr(session.shadow, "load", lambda: {"positions": {}})
+    monkeypatch.setattr(session.shadow, "exits", lambda *a: [])
+    monkeypatch.setattr(session.modes, "get_pod", lambda: "omni")
+    monkeypatch.setattr(session, "loss_review", lambda: reviews.append(1))
+    monkeypatch.setattr(session, "finalize", lambda reason, *a, **k: reasons.append(reason))
+    import toss_api_client
+    monkeypatch.setattr(toss_api_client, "TossClient", lambda **k: None)
+    session.run(sleep=lambda s: None, now_fn=lambda: NOW)
+    assert len(passes) == 2 and reviews == [1] and reasons == ["손실 차단"]
+
+
+def test_breaker_day_is_saved_before_session_flag(monkeypatch):
+    state = common.default_state(1000)
+    monkeypatch.setattr(common, "load_state", lambda path=None: state)
+    monkeypatch.setattr(common, "save_state", lambda s, path=None: None)
+    session.write(active=True, mode="beast", start_equity=2000, breaker=False)     # 당일 -50%
+
+    def boom(**kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(session, "write", boom)
+    with pytest.raises(RuntimeError):
+        session.run_exits({}, {}, NOW)
+    assert session.halted_today(NOW)

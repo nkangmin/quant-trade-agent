@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import antigravity_team as ag  # noqa: E402
 import codex_team  # noqa: E402
+from common import solo_claude  # noqa: E402
 from common import DATA, load_json, save_json  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
@@ -219,6 +220,8 @@ def collect(tools=TOOLS, now: float | None = None, versions=claude_versions) -> 
         if fresh:
             models, checked = {**models, **fresh}, now or time.time()
     out = []
+    if solo_claude():
+        tools = [t for t in tools if t[0] == "claude"]
     for key, name, note, ask in tools:
         try:
             windows = ask()

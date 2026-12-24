@@ -14,6 +14,7 @@ struct QuantTradeAgentApp: App {
                 case .loggedIn: MainNavigationView()
                 }
             }
+            .tint(.primary)
             .environment(client)
             .task(id: client.baseURLString) { await client.restore() }
             #if os(macOS)

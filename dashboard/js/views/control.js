@@ -20,7 +20,8 @@ const CONFIRM = {
 };
 const PANIC = "전량청산";
 
-export function createControl({ api, els, command, say, loadPods, isActive, showOrgPane }) {
+export
+function createControl({ api, els, command, say, loadPods, isActive, showOrgPane }) {
   let loadedAt = 0, orgTimer = null, orgSig = "";
   [els.docRows, els.sysPods, $("services"), $("integrity")].forEach((n) => n.appendChild(skeleton()));
 

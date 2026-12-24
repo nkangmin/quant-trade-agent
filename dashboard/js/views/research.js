@@ -1,5 +1,5 @@
 /* 리서치·보고서: 알파 랩 / 자율 DSL / 최적화·TCA / 기관 보고서 / 성과. */
-import { $, el, add, clear, button, num, fx, usd, pct, stamp, clock, table, stats, badge, muted, skeleton, changed, tree, POD_KO } from "../ui.js";
+import { $, el, add, clear, button, dir, num, fx, usd, pct, stamp, clock, table, stats, badge, muted, skeleton, changed, tree, POD_KO } from "../ui.js";
 import { store } from "../store.js";
 
 const VERDICT_KO = { READY_FOR_PAPER_RESEARCH: "모의 연구 준비됨", HOLD: "보류 (증거 부족)", REJECTED: "폐기" };
@@ -9,10 +9,11 @@ const KIND_KO = { daily: "일간", weekly: "주간", monthly: "월간", other: "
 const st = (s) => badge(STATUS_KO[s] || s, STATUS_CLS[s]);
 const card = (title, sub, ...kids) => add(el("section", "card"), el("h2", null, title), sub ? muted(sub) : null, ...kids);
 
-export function createResearch({ api, els, previewFrame, isActive }) {
+export
+function createResearch({ api, els, previewFrame, isActive }) {
   let seg = "alpha", kind = "", reports = [], loadedAt = 0, perfChart = null;
   const panels = { alpha: $("segAlpha"), dsl: $("segDsl"), opt: $("segOpt"), reports: els.reports, perf: $("segPerf") };
-  [els.alphaLab, els.repList, $("dslBox"), $("optBox"), $("tcaBox"), $("signalBox"), $("perfBox")].forEach((n) => n.appendChild(skeleton()));
+  [els.alphaLab, $("v12Box"), els.repList, $("dslBox"), $("optBox"), $("tcaBox"), $("signalBox"), $("perfBox")].forEach((n) => n.appendChild(skeleton()));
 
   function setSeg(s) {
     seg = s;
@@ -34,6 +35,65 @@ export function createResearch({ api, els, previewFrame, isActive }) {
       [r.id, r.name, pc(r.cagr), fx(r.sharpe), pc(r.mdd), fx(r.cpcv_sharpe), st(r.passed === true ? "PASS" : r.passed === false ? "REJECTED" : "UNVERIFIED"), r.n_trials || "-", r.holdout_reused ? "재사용됨" : "-", r.reasons || r.note || "-"])));
     (a.limitations || []).forEach((t) => box.appendChild(muted("한계: " + t)));
     box.appendChild(muted("생존 편향(현재 상장 종목 기준) 등 한계가 있습니다. 백테스트는 미래 수익의 증명이 아닙니다."));
+  }
+  const v14Card = (title, sub) => {
+    const body = add(el("div"), skeleton());
+    $("segAlpha").appendChild(card(title, sub, body));
+    return body;
+  };
+  const tierBox = v14Card("Tier A 탐색 결과 (H0039~H0041)", "탐색 결과이며 채택 근거가 아닙니다. 주문·한도에 연결하지 않습니다.");
+  const behBox = v14Card("행동·위상 지표 (읽기 전용)", "연구용 관측값입니다. 매매 신호가 아닙니다.");
+
+  function v14(d) {
+    const none = "자료 없음", val = (v, f) => (num(v) === null ? none : f(v));
+    const verdict = { rejected: "기각", not_adopted: "미채택" };
+    if (changed(tierBox, d.tier_a)) {
+      add(clear(tierBox), table(["ID", "가설", "통계", "판정", "비고"], (d.tier_a || []).map((r) =>
+        [r.id, r.name, r.stats.length ? add(el("div"), ...r.stats.map((t) => el("div", "num", t))) : none,
+          badge(verdict[r.verdict] || none, "dim"), r.notes.join(" · ") || "-"])));
+    }
+    if (changed(behBox, d.behavior)) {
+      const b = d.behavior || { symbols: [], cot: [] };
+      if (b.pending) add(clear(behBox), muted("계산 중입니다. 잠시 뒤 자동으로 표시합니다."));
+      else add(clear(behBox), el("h3", null, "CGO · MAX(복권) · LPPLS · TDA · Fisher-Rao"),
+        table(["종목", "기준일", "CGO", "MAX (최근 21일 상위 5)", "LPPLS 신뢰도", "TDA z (직전 120일)", "Fisher-Rao 거리"], b.symbols.map((r) =>
+          [r.symbol, r.date || none, val(r.cgo, (v) => pct(v, 1)),
+            val(r.max5, (v) => pct(v, 2, false) + (num(r.max_pct) === null ? "" : ` · 1년 백분위 ${Math.round(r.max_pct * 100)}`)),
+            val(r.lppls, (v) => fx(v)), val(r.tda, (v) => fx(v)), val(r.fisher_rao, (v) => fx(v, 3))])),
+        muted("CGO 는 거래량 기반 회전율 대용치입니다. Fisher-Rao 는 최근 63일과 직전 252일의 일간수익 정규분포 사이 거리입니다."),
+        el("h3", null, "COT 투기 순포지션 쏠림"),
+        table(["시장", "보고 기준일", "z (직전 156주)"], b.cot.map((r) => [r.market, r.date || none, val(r.z, (v) => fx(v))])),
+        muted("양수는 롱 쏠림, 음수는 숏 쏠림입니다. 개정 편향이 있습니다(현재 빈티지)."));
+    }
+  }
+  async function v12() {
+    const d = await api.get("/api/v12"), box = $("v12Box");
+    if (!d) return;
+    v14(d);
+    if (!changed(box, d)) return;
+    clear(box);
+    const none = "자료 없음";
+    const perf = (p) => {
+      if (num(p.cagr) === null) return "-";
+      return add(el("span", "num"), el("span", dir(p.cagr), pct(p.cagr)), el("span", "muted", ` · 샤프 ${fx(p.sharpe)} · MDD ${pct(p.mdd)}`));
+    };
+    const verdict = { pass: ["통과", "ok"], rejected: ["기각", "bad"], skipped: ["건너뜀", "dim"], unknown: ["미검증", "dim"] };
+    const a = d.alpha;
+    box.appendChild(el("h3", null, "알파 랩 V5 · S1~S8"));
+    if (a) {
+      add(box, table(["ID", "가설", "실제비용 (CAGR·1x)", "가혹비용 (CAGR·1x)", "판정", "기각 사유"],
+        a.rows.map((r) => [r.id, r.name || "-", perf(r.real), perf(r.harsh), badge(...(verdict[r.verdict] || verdict.unknown)), r.reasons || "-"])),
+        muted(`${a.ts ? stamp(a.ts) : "시각 없음"} · ${a.holdout_note || "백테스트는 미래 수익의 증명이 아닙니다."}`));
+    } else box.appendChild(muted(none));
+    const f = d.forward, k = d.risk;
+    box.appendChild(el("h3", null, "전진검증 기록"));
+    box.appendChild(stats([["기록일", `Day ${f.day === null ? "-" : f.day}/${f.of}`], ["상태", f.status || none], ["마지막 기록", f.last_date || "-"],
+      ["e-값(진단용)", f.e_value == null ? "-" : `${fx(f.e_value)} (최고 ${fx(f.e_max)}) / 기준 ${fx(f.e_threshold)}`]]));
+    const top = (x) => (x ? `${fx(x.value)} (${x.symbol})` : none);
+    const c = k.cushion;
+    box.appendChild(el("h3", null, "위험 진단"));
+    add(box, stats([["하방 꼬리의존 λ_L", top(k.lambda_l)], ["점프 비율", top(k.jump)], ["컨포멀 폭", k.conformal ? `${pct(k.conformal.value, 1, false)} (${k.conformal.symbol})` : none],
+      ["낙폭 쿠션", c ? `×${fx(c.multiplier)} · 낙폭 ${pct(c.drawdown, 1, false)}` : none]]), muted(`종목 중 최댓값 · ${k.ts ? stamp(k.ts) : "산출 시각 없음"}`));
   }
   async function alpha() {
     const d = await api.get("/api/research");
@@ -196,7 +256,7 @@ export function createResearch({ api, els, previewFrame, isActive }) {
     }
   }
 
-  const LOADERS = { alpha, dsl, opt, reports: reportList, perf };
+  const LOADERS = { alpha: () => { alpha(); v12(); }, dsl, opt, reports: reportList, perf };
   function load() { loadedAt = Date.now(); LOADERS[seg](); }
   setInterval(() => { if (isActive() && !document.hidden && Date.now() - loadedAt > 30000) load(); }, 5000);
   return { show: load, setSeg, refresh: () => { $("perfBox").qtaSig = null; if (isActive()) load(); } };

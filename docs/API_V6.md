@@ -63,3 +63,6 @@
 | `quote` | `changed`(예: `toss/AAPL.quote`, `orderbook/AAPL`), `quotes{심볼: {last,ts,prev_close} 또는 null}` |
 | `job` | `/api/job` 과 같음 |
 | `heartbeat` | `ts` (약 15초) |
+
+## V12
+`GET /api/v12`(로그인 필요, 읽기 전용): 알파 랩 v5 S1~S8 표, 포워드 기록 상태(Day k/60), 위험 진단 값. 없으면 '자료 없음'.

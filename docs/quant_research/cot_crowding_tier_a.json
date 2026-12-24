@@ -1,0 +1,43 @@
+{
+ "hypothesis": "H0038",
+ "tier": "A",
+ "horizon_days": 20,
+ "revision_bias": true,
+ "markets": {
+  "ES": {
+   "etf": "SPY",
+   "weeks": 490,
+   "ic": -0.1081,
+   "p": 0.0387,
+   "pass": false
+  },
+  "NQ": {
+   "etf": "QQQ",
+   "weeks": 490,
+   "ic": -0.0082,
+   "p": 0.4639,
+   "pass": false
+  },
+  "GC": {
+   "etf": "GLD",
+   "weeks": 490,
+   "ic": 0.0921,
+   "p": 0.8067,
+   "pass": false
+  },
+  "CL": {
+   "etf": "USO",
+   "weeks": 490,
+   "ic": -0.0789,
+   "p": 0.1701,
+   "pass": false
+  },
+  "ZN": {
+   "etf": "IEF",
+   "weeks": 490,
+   "ic": 0.1046,
+   "p": 0.8144,
+   "pass": false
+  }
+ }
+}

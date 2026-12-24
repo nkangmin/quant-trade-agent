@@ -17,6 +17,9 @@ import common  # noqa: E402
 import antigravity_team  # noqa: E402
 import gemini_client  # noqa: E402
 import gemini_role  # noqa: E402
+from common import solo_claude  # noqa: E402
+
+SOLO_OFF = "사용 안 함 (Claude 전용)"
 import handover  # noqa: E402
 import translator  # noqa: E402
 import web_control  # noqa: E402
@@ -74,11 +77,15 @@ def shown_model(agent_id: str, folder: Path | None = None, known: dict | None = 
 
 
 def codex_model(data: Path) -> str:
+    if solo_claude():
+        return SOLO_OFF
     return (load_json(data / "usage_board.json", {}) or {}).get("codex_model") or \
            (load_json(data / "codex_state.json", {}) or {}).get("model") or "확인 중"
 
 
 def gemini_model(tier: str) -> str:
+    if solo_claude():
+        return SOLO_OFF
     if tier == "pro" and antigravity_team.agy_binary():
         return pretty(antigravity_team.TOP_MODEL) + " (안티그래비티)"
     name = pretty(gemini_client.model_for(tier))

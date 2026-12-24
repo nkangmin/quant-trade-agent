@@ -30,7 +30,7 @@ _FILES = (("today_market.md", 3000), ("ta_report.md", 6000), ("news_digest.md", 
 
 
 def enabled() -> bool:
-    return os.environ.get("GEMINI_ROLES", "1") != "0" and not (common.DATA / "gemini_roles.off").exists()
+    return not common.solo_claude() and os.environ.get("GEMINI_ROLES", "1") != "0" and not (common.DATA / "gemini_roles.off").exists()
 
 
 def _read(name: str) -> str:

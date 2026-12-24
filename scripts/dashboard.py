@@ -1613,7 +1613,7 @@ def make_server(port: int = DEFAULT_PORT, auth_required: bool = True, admins_pat
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.auth_required = auth_required
     srv.admins_path = admins_path
-    srv.sessions = dashboard_auth.Sessions()
+    srv.sessions = dashboard_auth.Sessions(stamp=lambda u: dashboard_auth.stamp(u, admins_path))
     return srv
 
 

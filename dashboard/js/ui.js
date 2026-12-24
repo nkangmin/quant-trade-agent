@@ -1,31 +1,49 @@
 /* DOM 은 textContent 로만 만든다. 시트·확인창·명령 팔레트·공용 조각. */
-export const $ = (id) => document.getElementById(id);
+export
+const $ = (id) => document.getElementById(id);
 
-export function el(tag, cls, text) {
+export
+function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.setAttribute("class", cls);
   if (text !== undefined && text !== null) n.textContent = text;
   return n;
 }
-export function add(parent, ...kids) { kids.forEach((k) => { if (k) parent.appendChild(k); }); return parent; }
-export function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); return n; }
-export function button(cls, text, onClick) { const b = el("button", cls, text); b.type = "button"; if (onClick) b.addEventListener("click", onClick); return b; }
+export
+function add(parent, ...kids) { kids.forEach((k) => { if (k) parent.appendChild(k); }); return parent; }
+export
+function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); return n; }
+export
+function button(cls, text, onClick) { const b = el("button", cls, text); b.type = "button"; if (onClick) b.addEventListener("click", onClick); return b; }
 
-export const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
-export const fx = (v, d = 2) => (v === null || v === undefined || !isFinite(Number(v)) ? "-" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
-export const usd = (v, d = 2) => (num(v) === null ? "-" : (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
-export const pct = (v, d = 1, sign = true) => (num(v) === null ? "-" : (sign && v > 0 ? "+" : v < 0 ? "-" : "") + Math.abs(v * 100).toFixed(d) + "%");
-export const dir = (v) => (v > 0.00005 ? "up" : v < -0.00005 ? "down" : "flat");
-export const arrow = (v) => (v > 0.00005 ? "▲ " : v < -0.00005 ? "▼ " : "");
-export const stamp = (s) => (s ? String(s).slice(0, 16).replace("T", " ") : "-");
-export const clock = (s) => (s ? new Date(s * 1000).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "-");
+export
+const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
+export
+const fx = (v, d = 2) => (v === null || v === undefined || !isFinite(Number(v)) ? "-" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
+export
+const usd = (v, d = 2) => (num(v) === null ? "-" : (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
+export
+const pct = (v, d = 1, sign = true) => (num(v) === null ? "-" : (sign && v > 0 ? "+" : v < 0 ? "-" : "") + Math.abs(v * 100).toFixed(d) + "%");
+export
+const dir = (v) => (v > 0.00005 ? "up" : v < -0.00005 ? "down" : "flat");
+export
+const arrow = (v) => (v > 0.00005 ? "▲ " : v < -0.00005 ? "▼ " : "");
+export
+const stamp = (s) => (s ? String(s).slice(0, 16).replace("T", " ") : "-");
+export
+const clock = (s) => (s ? new Date(s * 1000).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "-");
 
-export const POD_KO = { omni: "옴니", micro: "단타", event: "이벤트 스윙", macro: "거시 장기", statarb: "통계차익 중립", shield: "방어", cash: "현금" };
-export const FAM_KO = { claude: "Claude", gemini: "Gemini", quant: "퀀트", quant_core: "퀀트", stat: "통계", ml: "머신러닝" };
-export const REG_KO = { BULL: "강세", SIDEWAYS: "횡보", VOLATILE: "변동성", CRASH: "붕괴" };
-export const CLASS_KO = { equity_index: "주가지수", metals: "금속", energy: "에너지", rates: "금리" };
+export
+const POD_KO = { omni: "옴니", micro: "단타", event: "이벤트 스윙", macro: "거시 장기", statarb: "통계차익 중립", shield: "방어", cash: "현금" };
+export
+const FAM_KO = { claude: "Claude", gemini: "Gemini", quant: "퀀트", quant_core: "퀀트", stat: "통계", ml: "머신러닝" };
+export
+const REG_KO = { BULL: "강세", SIDEWAYS: "횡보", VOLATILE: "변동성", CRASH: "붕괴" };
+export
+const CLASS_KO = { equity_index: "주가지수", metals: "금속", energy: "에너지", rates: "금리" };
 
-export function table(headers, rows) {
+export
+function table(headers, rows) {
   const wrap = el("div", "tw"), t = el("table"), th = el("thead"), h = el("tr"), tb = el("tbody");
   headers.forEach((x) => h.appendChild(el("th", null, x))); th.appendChild(h); t.appendChild(th);
   rows.forEach((cells) => {
@@ -36,19 +54,26 @@ export function table(headers, rows) {
   t.appendChild(tb); wrap.appendChild(t);
   return wrap;
 }
-export function kv(k, v, cls) { return add(el("div", "kv"), el("span", null, k), el("span", "num " + (cls || ""), v)); }
-export function stats(pairs) { const g = el("div", "stats"); pairs.forEach(([k, v]) => g.appendChild(add(el("div", "stat"), el("span", null, k), el("b", "num", v)))); return g; }
-export function meter(label, frac, text, cls) {
+export
+function kv(k, v, cls) { return add(el("div", "kv"), el("span", null, k), el("span", "num " + (cls || ""), v)); }
+export
+function stats(pairs) { const g = el("div", "stats"); pairs.forEach(([k, v]) => g.appendChild(add(el("div", "stat"), el("span", null, k), el("b", "num", v)))); return g; }
+export
+function meter(label, frac, text, cls) {
   const w = el("div", "tbar"), f = el("div", "tbar-fill " + (cls || ""));
   f.style.width = Math.max(0, Math.min(100, (num(frac) || 0) * 100)).toFixed(1) + "%";
   w.appendChild(f);
   return add(el("div", "trow"), el("span", null, label), w, el("span", "num", text));
 }
-export const badge = (text, cls) => el("span", "badge " + (cls || "dim"), text);
-export const muted = (text) => el("p", "muted", text);
-export function skeleton() { return add(el("div", "skeleton"), el("i"), el("i"), el("i")); }
+export
+const badge = (text, cls) => el("span", "badge " + (cls || "dim"), text);
+export
+const muted = (text) => el("p", "muted", text);
+export
+function skeleton() { return add(el("div", "skeleton"), el("i"), el("i"), el("i")); }
 /* 같은 내용이면 다시 그리지 않는다(스크롤·펼침 유지). */
-export function changed(node, data) {
+export
+function changed(node, data) {
   const sig = JSON.stringify(data);
   if (node.qtaSig === sig && node.firstChild) return false;
   node.qtaSig = sig;
@@ -56,7 +81,8 @@ export function changed(node, data) {
 }
 
 /* 중첩 자료를 접을 수 있는 나무로 보여 준다(원본 JSON 문자열은 보이지 않게). */
-export function tree(value, name) {
+export
+function tree(value, name) {
   if (value === null || typeof value !== "object") return el("div", "leaf", (name === undefined ? "" : name + ": ") + (value === null ? "-" : String(value)));
   const d = el("details"), keys = Object.keys(value);
   const head = [value.op, value.fn, value.name, value.type].find((x) => typeof x === "string");
@@ -65,7 +91,8 @@ export function tree(value, name) {
   return d;
 }
 
-export function allocBar(alloc) {
+export
+function allocBar(alloc) {
   const box = el("div");
   const w = alloc && alloc.weights && typeof alloc.weights === "object" ? alloc.weights : null;
   if (!w) { box.appendChild(muted("배분 기록 없음")); return box; }
@@ -88,14 +115,16 @@ export function allocBar(alloc) {
   (Array.isArray(alloc.reasons) ? alloc.reasons : []).slice(0, 3).forEach((r) => box.appendChild(muted(String(r))));
   return box;
 }
-export function cmeTable(ex) {
+export
+function cmeTable(ex) {
   if (!ex || typeof ex !== "object") return muted("선물 노출 자료 없음");
   const rows = Object.keys(ex).map((k) => { const v = ex[k]; const n = num(v) !== null ? v : v && typeof v === "object" ? num(v.notional ?? v.value) : null; return [CLASS_KO[k] || k, usd(n, 0)]; });
   return rows.length ? table(["자산군", "명목 노출"], rows) : muted("선물 보유 없음");
 }
 
 /* 아래에서 올라오는 시트(넓은 화면에서는 가운데 창). */
-export function sheet(title, build) {
+export
+function sheet(title, build) {
   const d = el("dialog", "sheet"), body = el("div", "sheet-body"), actions = el("div", "sheet-actions");
   const close = (value) => { d.returnValue = value || ""; if (d.open) d.close(); };
   add(d, el("h2", null, title), body, actions);
@@ -107,7 +136,8 @@ export function sheet(title, build) {
   return done;
 }
 /* 확인 시트. phrase 를 주면 그 문구를 입력해야 확인할 수 있다. 확인하면 true. */
-export async function confirmSheet(title, message, { ok = "계속", danger = false, phrase = "" } = {}) {
+export
+async function confirmSheet(title, message, { ok = "계속", danger = false, phrase = "" } = {}) {
   const value = await sheet(title, (body, actions, close) => {
     body.appendChild(el("p", null, message));
     const go = button(danger ? "btn danger" : "btn primary", ok, () => close("ok"));
@@ -123,7 +153,8 @@ export async function confirmSheet(title, message, { ok = "계속", danger = fal
 }
 
 /* 명령 팔레트(⌘K). items(query) 는 [{label, run}] 을 돌려준다. */
-export function createPalette(items) {
+export
+function createPalette(items) {
   let open = false;
   function show() {
     if (open) return;
@@ -155,7 +186,8 @@ export function createPalette(items) {
 /* ---------- PC · 엔진 성능 (/api/runtime_metrics). 값이 없으면 "-". ---------- */
 const has = (v) => (num(v) === null ? null : v);
 const unit = (v, d, u) => (has(v) === null ? "-" : fx(v, d) + u);
-export const ago = (s) => (has(s) === null ? "-" : s < 90 ? `${Math.round(s)}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : s < 172800 ? `${Math.round(s / 3600)}시간 전` : `${Math.round(s / 86400)}일 전`);
+export
+const ago = (s) => (has(s) === null ? "-" : s < 90 ? `${Math.round(s)}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : s < 172800 ? `${Math.round(s / 3600)}시간 전` : `${Math.round(s / 86400)}일 전`);
 const load = (v) => (has(v) === null ? "warn" : v >= 90 ? "bad" : v >= 70 ? "warn" : "ok");
 const gauge = (label, percent, text) => meter(label, has(percent) === null ? 0 : percent / 100, text, load(percent));
 const FRESH_KO = { market_meta: "시장 메타", ta_report: "TA 보고", news_raw: "뉴스 원문", telemetry: "텔레메트리", pod_engine: "포드 엔진", portfolio_opt: "최적화" };
@@ -165,7 +197,8 @@ function parts(m) {
   return { h, cpu: h.cpu || {}, mem: h.memory || {}, disk: h.disk || {}, proc: d.processes || {}, e, pf: e.portfolio || {} };
 }
 
-export function sysCompact(node, m) {
+export
+function sysCompact(node, m) {
   const { cpu, mem, disk, proc, e, pf } = parts(m), t = proc.totals || {};
   if (!changed(node, m || null)) return node;
   clear(node);
@@ -182,7 +215,8 @@ export function sysCompact(node, m) {
   return node;
 }
 
-export function pcMonitor(node, m) {
+export
+function pcMonitor(node, m) {
   const { h, cpu, mem, disk, proc } = parts(m);
   if (!changed(node, m ? { h, proc } : null)) return node;
   clear(node);
@@ -200,7 +234,8 @@ export function pcMonitor(node, m) {
   return node;
 }
 
-export function enginePerf(node, m) {
+export
+function enginePerf(node, m) {
   const { e, pf } = parts(m), bm = e.benchmark || {}, best = e.research_best || null;
   if (!changed(node, m ? e : null)) return node;
   clear(node);

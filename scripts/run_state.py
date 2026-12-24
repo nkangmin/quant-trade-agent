@@ -2,6 +2,7 @@
 날짜 비교로 '실행 중'을 판정하지 않는다. 기록자(실행 프로세스)가 pid 와 갱신 시각을 남기고, 읽는 쪽이 살아 있는지 확인한다."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -23,6 +24,19 @@ def _p(path: Path | None) -> Path:
 
 def _now() -> float:
     return time.time()
+
+
+@contextlib.contextmanager
+def _lock(path: Path | None):
+    p = _p(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p.with_name(p.name + ".lock"), "w") as f:
+        try:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        except ImportError:       # Windows
+            pass
+        yield
 
 
 def load(path: Path | None = None) -> dict:
@@ -51,29 +65,35 @@ def start(run_type: str, mode: str, symbol: str | None, agents: list[str], marke
 
 def update(path: Path | None = None, *, stage: str | None = None, status: str | None = None, market_time: str | None = None,
            error: str | None = None) -> dict:
-    s = load(path)
-    if not s:
-        return {}
-    if stage:
-        if s.get("stage") and s.get("status") in LIVE:
-            s["last_ok_stage"] = s["stage"]
-        s["stage"] = stage
-    if market_time:
-        s["market_time"] = market_time
-    if error:
-        s["last_error"] = {"text": error[:200], "ts": _now()}
-    if status:
-        s["status"] = status
-        if status not in LIVE:
-            s["finished"] = _now()
-    _save(s, path)
-    return s
+    with _lock(path):
+        s = load(path)
+        if not s:
+            return {}
+        if stage:
+            if s.get("stage") and s.get("status") in LIVE:
+                s["last_ok_stage"] = s["stage"]
+            s["stage"] = stage
+        if market_time:
+            s["market_time"] = market_time
+        if error:
+            s["last_error"] = {"text": error[:200], "ts": _now()}
+        if status:
+            s["status"] = status
+            if status not in LIVE:
+                s["finished"] = _now()
+        _save(s, path)
+        return s
 
 
 def agent(agent_id: str, state: str, path: Path | None = None, exclusive: bool = True) -> dict:
     """에이전트 상태를 바꾼다. exclusive 면 새 RUNNING 이 생길 때 앞선 RUNNING 은 COMPLETED 로 닫는다."""
     if state not in AGENT_STATES:
         raise ValueError(state)
+    with _lock(path):
+        return _agent(agent_id, state, path, exclusive)
+
+
+def _agent(agent_id: str, state: str, path: Path | None, exclusive: bool) -> dict:
     s = load(path)
     if not s:
         return {}
@@ -90,13 +110,14 @@ def agent(agent_id: str, state: str, path: Path | None = None, exclusive: bool =
 
 
 def finish(status: str = "completed", path: Path | None = None, error: str | None = None) -> dict:
-    s = load(path)
-    if not s:
-        return {}
-    for v in s.get("agents", {}).values():
-        if v.get("state") == "RUNNING":
-            v["state"] = "FAILED" if status in ("failed", "cancelled") else "COMPLETED"
-    _save(s, path)
+    with _lock(path):
+        s = load(path)
+        if not s:
+            return {}
+        for v in s.get("agents", {}).values():
+            if v.get("state") == "RUNNING":
+                v["state"] = "FAILED" if status in ("failed", "cancelled") else "COMPLETED"
+        _save(s, path)
     return update(path, status=status, error=error)
 
 

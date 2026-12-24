@@ -392,7 +392,7 @@ def send(r: dict) -> str:
         head.append("※ 심사에서는 사지 않기로 했으나, 매매 흐름을 보기 위한 연습 규칙으로 한 번 샀습니다.")
     text = "\n".join(head) + "\n\n" + letter.build(state, {"regime": "재현", "vix": "-"}, {"mode": modes.MODE, "start_equity": CAPITAL},
                                                     trade_journal.load(day), "연습 매매라 교훈으로 저장하지 않습니다.",
-                                                    now=datetime.strptime(day, "%Y-%m-%d"))
+                                                    now=datetime.strptime(day, "%Y-%m-%d"), paper=True)
     n = st.send_telegram(text)
     return f"보고서 {n}개 메시지 · 매매일지 {st.send_journal(state, day)}"
 

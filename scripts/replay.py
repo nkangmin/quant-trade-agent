@@ -430,7 +430,7 @@ def report(lesson: str, outcome: str = "SUCCESS", send: bool = True) -> str:
     import letter
     text = "[과거 시점 모의투자 · 가상 자금]\n" + letter.build(
         state, market, {"mode": modes.get_mode(), "start_equity": state.get("initial_capital")}, trade_journal.load(flag["ny_day"]),
-        lesson, now=datetime.strptime(flag["cutoff_kst"], "%Y-%m-%d %H:%M"))
+        lesson, now=datetime.strptime(flag["cutoff_kst"], "%Y-%m-%d %H:%M"), paper=True)
     if not send:
         return text
     n = st.send_telegram(text)

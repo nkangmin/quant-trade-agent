@@ -20,7 +20,8 @@ const rate = (v) => (n(v) === null ? "-" : (n(v) > 0 ? "+" : "") + (n(v) * 100).
 const tone = (v) => (n(v) > 0 ? "up" : n(v) < 0 ? "down" : "flat");
 const hm = (s) => (s ? String(s).slice(11, 16) : "");
 
-export function createHome({ api, openSymbol, isActive }) {
+export
+function createHome({ api, openSymbol, isActive }) {
   const state = { country: "all", kind: "tamount", duration: "realtime", tab: "chart", sym: null, data: null, stock: null, sector: null };
   let ticks = 0, bound = false, loading = false, chart = null, series = null, chartSig = "";
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

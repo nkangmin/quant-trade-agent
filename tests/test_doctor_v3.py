@@ -161,3 +161,12 @@ def test_setup_help_has_commands_and_no_secret():
     assert "python setup/apply_claude_config.py" in dv.SETUP_HELP
     assert "python scripts/gemini_client.py --smoke" in dv.SETUP_HELP
     assert "python scripts/services.py start" in dv.SETUP_HELP
+
+
+def test_check_calendar():
+    assert dv.check_calendar(lambda: [])[0] == dv.PASS
+    assert dv.check_calendar(lambda: ["2027 휴장: 누락"])[0] == dv.ACTION
+
+    def boom():
+        raise RuntimeError("x")
+    assert dv.check_calendar(boom)[0] == dv.ACTION

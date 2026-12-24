@@ -7,6 +7,8 @@ BEAR_CRASH 국면에서는 주식 위험노출 + 지수선물 순명목 + 신규
 """
 from __future__ import annotations
 
+import math
+
 import calendar
 from datetime import date, datetime, timedelta
 
@@ -276,6 +278,10 @@ def validate_futures(order: dict, state: dict, equity: float, today: date | None
     v: list[str] = []
     today = today or date.today()
     sym = str(order.get("symbol", "")).upper()
+    bad = [k for k in ("limit_price", "stop_loss", "target") if not math.isfinite(float(order.get(k) or 0))]
+    if bad:
+        v.append(f"비정상 값(NaN/Inf): {', '.join(bad)}")
+        order = {**order, **{k: 0 for k in bad}}
     spec = CONTRACTS.get(sym)
     qty, px = order.get("qty"), float(order.get("limit_price") or 0)
     stop, target = float(order.get("stop_loss") or 0), float(order.get("target") or 0)

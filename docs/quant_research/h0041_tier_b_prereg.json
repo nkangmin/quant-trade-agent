@@ -1,0 +1,9 @@
+{
+ "hypothesis": "H0041", "tier": "B", "registered_before_run": "2026-12-24",
+ "sample": "1962-02-01..2015-12-31 (2016-2026 탐색 구간과 겹치지 않음)",
+ "data": "주식 = French ff3 Mkt-RF+RF, 채권 = FRED DGS10 에서 만든 10년 par 채권 일간 수익률(전일 금리 캐리 - 수정 듀레이션*금리 변화)",
+ "primary": "scripts/rebalance_flow_report.py 의 windows/slope 정의 그대로(k=0, 4세션, HAC 3): slope<0 이고 단측 p<=0.05 이고 월 중순(k=10) 위약 기울기가 월말보다 크다",
+ "diagnostic_only": "하위 구간 1962-1989, 1990-2015; 비용 차감 net_effect. 판정에 쓰지 않는다",
+ "limits": "채권 수익률은 근사치. French 는 현재 빈티지. 리밸런싱 문헌을 알고 고른 가설",
+ "runs_allowed": 1
+}

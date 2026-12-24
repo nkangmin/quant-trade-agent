@@ -12,10 +12,12 @@ PAPER_TRADING=True 이면 가상 장부에서 청산하고, False 이면 토스�
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -25,6 +27,7 @@ import modes  # noqa: E402
 import session  # noqa: E402
 import common  # noqa: E402
 import execute_order  # noqa: E402
+from safety import NY, make_client_order_id  # noqa: E402
 import fees  # noqa: E402
 import telegram_session  # noqa: E402
 import trade_journal  # noqa: E402
@@ -160,7 +163,30 @@ def check_stop_losses(client=None, paper: bool | None = None, price_fn=None) -> 
     """stop_loss 가 설정된 보유 종목의 현재가가 손절가 이하이면 시장가 전량 매도하고 알림 문구 목록을 반환."""
     paper = is_paper() if paper is None else paper
     with common.ledger_lock():                  # 세션 감시·주문 집행과 동시에 장부를 고치지 않는다
-        return _check_stop_losses(client, paper, price_fn)
+        try:
+            return _check_stop_losses(client, paper, price_fn)
+        except common.LedgerCorrupt:
+            return [LEDGER_ALERT]
+
+
+# 토스 상태 문자열은 실계좌 미확인. 목록에 없으면 기존처럼 다음 뉴욕 날짜에 해제된다
+STOP_SELL_DONE = {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
+
+
+def _release_finished_stop_sells(client, state: dict) -> None:
+    """손절 매도 주문이 끝났으면(부분 체결·거부·취소 포함) 플래그를 풀어 남은 수량을 다시 감시한다."""
+    for t, p in state["positions"].items():
+        if not (p.get("stop_sell_submitted") and p.get("stop_sell_oid")):
+            continue
+        try:
+            status = client.get_order(p["stop_sell_oid"]).get("status")
+        except Exception as e:      # 모르면 그대로 둔다(중복 매도 방지)
+            print(f"[watchdog] {t} 손절 주문 조회 실패: {type(e).__name__}", file=sys.stderr)
+            continue
+        if status in STOP_SELL_DONE:
+            p["stop_sell_tries"] = int(p.get("stop_sell_tries", 0)) + 1      # 같은 수량 재전송도 새 멱등 키
+            for k in ("stop_sell_submitted", "stop_sell_date", "stop_sell_oid"):
+                p.pop(k, None)
 
 
 def _check_stop_losses(client, paper: bool, price_fn) -> list[str]:
@@ -169,6 +195,7 @@ def _check_stop_losses(client, paper: bool, price_fn) -> list[str]:
         if client is None:
             from toss_api_client import TossClient
             client = TossClient()
+        _release_finished_stop_sells(client, state)     # 동기화보다 먼저: 잔고가 주문 상태보다 오래되지 않게
         try:
             sync_live_state(client, state)  # 실계좌 기준으로 감시
         except Exception as e:
@@ -202,8 +229,15 @@ def _check_stop_losses(client, paper: bool, price_fn) -> list[str]:
                                               cash=state["cash_usd"], stop=stop, note=f"감지 현재가 {money(px)} · 모의 시장가 전량 매도"))
         else:
             try:
-                r = client.place_order(t, "SELL", _qty_str(qty), "MARKET")
+                # 같은 날 같은 손절은 같은 ID: 시간 초과 뒤 재시도해도 서버가 중복을 막는다
+                key = {"ticker": t, "side": "SELL", "qty": qty}
+                if p.get("stop_sell_tries"):
+                    key["limit_price"] = f"retry{p['stop_sell_tries']}"
+                oid = make_client_order_id(key)
+                r = client.place_order(t, "SELL", _qty_str(qty), "MARKET", client_order_id=oid)
                 p["stop_sell_submitted"] = True  # 중복 주문 방지 (체결 후 동기화로 종목이 사라짐)
+                p["stop_sell_date"] = datetime.now(NY).date().isoformat()
+                p["stop_sell_oid"] = (r or {}).get("orderId")
                 trade_journal.record({"ticker": t, "side": "SELL", "status": "접수", "qty": qty, "price": px,
                                       "method": "자동손절(시장가)", "reason": "자동 손절"})
                 alerts.append(session.exit_notice(
@@ -240,7 +274,21 @@ def panic_notice(results: list[dict]) -> str:
                     section("다음 조치", "/status 로 잔고 확인", "주문 재개는 /resume"))
 
 
+LEDGER_ALERT = "[긴급] 주인님, 장부 파일이 손상되어 명령과 손절 감시를 수행하지 못했습니다. 주문은 차단 상태입니다. 백업 복구와 계좌 직접 확인이 필요합니다."
+
+
 def handle_command(text: str, client=None) -> str:
+    words = (text or "").split()
+    writes = bool(words) and words[0].split("@")[0].lower() in ("/panic_sell", "/pause", "/resume")
+    try:
+        # 잠금은 여기 한 곳: 텔레그램·웹 어느 경로든 집행 중인 주문의 저장이 정지를 덮어쓰지 못한다
+        with common.ledger_lock() if writes else contextlib.nullcontext():
+            return _handle_command(text, client)
+    except common.LedgerCorrupt:
+        return LEDGER_ALERT
+
+
+def _handle_command(text: str, client=None) -> str:
     cmd = (text or "").strip().split()[0].split("@")[0].lower() if text else ""
     reply = telegram_session.handle(text)
     if reply is not None:
@@ -277,12 +325,7 @@ def process_message(msg: dict, chat_id: str, reply) -> None:
     if old:
         reply(old)
         return
-    if str(msg.get("text", "")).split("@")[0].strip().lower() in ("/panic_sell", "/pause", "/resume"):
-        with common.ledger_lock():
-            answer = handle_command(msg.get("text", ""))
-    else:
-        answer = handle_command(msg.get("text", ""))
-    reply(answer)
+    reply(handle_command(msg.get("text", "")))
 
 
 def run_listener() -> None:
@@ -293,6 +336,7 @@ def run_listener() -> None:
     api = f"https://api.telegram.org/bot{token}"
     offset = None
     last_check = 0.0
+    ledger_alerted = False
     print(f"리스너 시작 ({'모의투자' if is_paper() else '⚠️ 실전'}) — chat_id {chat_id} 만 허용, 손절 워치독 {WATCHDOG_INTERVAL}초 주기")
     # 시작 안내는 services.py 의 서버 켜짐 메시지 한 통에 담는다.
 
@@ -309,8 +353,11 @@ def run_listener() -> None:
                 process_message(u.get("message") or {}, chat_id, reply)
             if time.monotonic() - last_check >= WATCHDOG_INTERVAL:
                 last_check = time.monotonic()
-                for alert in check_stop_losses():
-                    reply(alert)
+                alerts = check_stop_losses()
+                for alert in alerts:
+                    if alert != LEDGER_ALERT or not ledger_alerted:     # 손상 알림은 한 번만
+                        reply(alert)
+                ledger_alerted = LEDGER_ALERT in alerts
         except Exception as e:
             print("listener error:", re.sub(r"bot\d+:[\w-]+", "bot<redacted>", str(e)), file=sys.stderr)
             time.sleep(5)

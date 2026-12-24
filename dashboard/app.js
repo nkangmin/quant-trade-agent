@@ -1,8 +1,7 @@
 "use strict";
 /* Quant Agent 조립부: 로그인, 화면 전환, 실시간 연결, 명령. 화면별 코드는 js/ 에 있다.
    서버가 준 문장은 전부 textContent 로만 그린다. (tests/test_js_syntax.py 가 검사할 수 있게 import 는 동적으로 한다) */
-Promise.all([import("./js/api.js"), import("./js/store.js"), import("./js/ui.js"), import("./js/views/desk.js"), import("./js/views/market.js"),
-  import("./js/views/mesh.js"), import("./js/views/research.js"), import("./js/views/control.js"), import("./js/views/home.js")]).then(([A, S, U, desk, market, mesh, research, control, home]) => {
+Promise.all([import("./js/api.js"), import("./js/store.js"), import("./js/ui.js"), import("./js/views/desk.js"), import("./js/views/market.js"), import("./js/views/mesh.js"), import("./js/views/research.js"), import("./js/views/control.js"), import("./js/views/home.js")]).then(([A, S, U, desk, market, mesh, research, control, home]) => {
   const { store } = S, { $, el, add, clear } = U;
   const els = {
     feed: $("feed"), tabTrade: $("tabTrade"), tabDev: $("tabDev"), podSel: $("podSel"), podAlloc: $("podAlloc"), beliefStream: $("beliefStream"),
@@ -336,7 +335,7 @@ Promise.all([import("./js/api.js"), import("./js/store.js"), import("./js/ui.js"
 
   let saved = null;
   try { saved = localStorage.getItem("qta_colors2"); } catch (e) { saved = null; }   // 예전 화면은 따옴표 없이 저장했다
-  setColors(saved === "us" ? "us" : "toss", false);
+  setColors(saved === "toss" ? "toss" : "us", false);
   let theme = null;
   try { theme = localStorage.getItem("qta_theme"); } catch (e) { theme = null; }
   setTheme(theme === "light" || theme === "system" ? theme : "dark", false);

@@ -13,6 +13,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gemini_client  # noqa: E402
 import usage  # noqa: E402
+from common import solo_claude  # noqa: E402
+
+CLAUDE_LADDER = ("opus", "sonnet", "haiku")     # SOLO 폴백 순서. 다 실패하면 호출자가 결정론 파이썬으로 간다
 
 # 작업 → [(가족, 등급)] 우선순위 사슬. 마지막까지 실패하면 ok=False 를 돌려주고 quant_core 단독으로 간다.
 CHAINS = {
@@ -59,6 +62,8 @@ def _default_claude(prompt: str, tier: str) -> str:
 
 def _default_gemini(prompt: str, tier: str) -> str:
     """분석 등급(pro)은 API 키에 Pro 쿼터가 없으면(429) 안티그래비티의 상위 Gemini 모델로 넘긴다."""
+    if solo_claude():
+        raise RuntimeError("SOLO_CLAUDE: 외부 AI 를 부르지 않는다")
     if tier != "pro":
         return gemini_client.generate(prompt, tier=tier)
     try:
@@ -70,6 +75,8 @@ def _default_gemini(prompt: str, tier: str) -> str:
 def _default_antigravity(prompt: str, tier: str) -> str:
     """안티그래비티 명령줄(agy). macOS sandbox-exec 로 개인 폴더를 막고, 프로젝트 밖 빈 폴더에서 비밀 없는 환경으로 실행한다.
     막을 수 없으면 부르지 않는다. 모델은 pro 등급이면 antigravity_team.TOP_MODEL, 아니면 MODEL."""
+    if solo_claude():
+        raise RuntimeError("SOLO_CLAUDE: 외부 AI 를 부르지 않는다")
     import os
     import antigravity_team as ag
     import translator
@@ -179,6 +186,10 @@ def route(task: str, prompt: str, callers: dict | None = None, now: float | None
         raise ValueError(f"알 수 없는 작업: {task}")
     first = chain[0][0]
     chain = apply_policy(task, chain, dynamic_routing_policy(usage_snapshot(now)))
+    if solo_claude():          # 작업의 Claude 등급에서 시작해 아래로만 내려간다(정책이 Claude 를 뺐으면 빈 사슬)
+        own = [t for f, t in chain if f == "claude"]
+        chain = [("claude", t) for t in CLAUDE_LADDER[CLAUDE_LADDER.index(own[0]):]] if own else []
+        first = "claude"
     callers = callers or {}
     attempts = []
     for fam, tier in chain:
@@ -199,6 +210,8 @@ def route(task: str, prompt: str, callers: dict | None = None, now: float | None
 
 
 def fusion_expected_families(now: float | None = None) -> list[str]:
-    """지금 쓸 수 있는 가족만 융합 기대 목록으로 돌려준다(Gemini 는 키 미설정이면 제외)."""
+    """지금 쓸 수 있는 가족만 융합 기대 목록으로 돌려준다(SOLO_CLAUDE 면 claude 만, 아니면 Gemini 는 키 미설정 시 제외)."""
+    if solo_claude():
+        return ["claude"] if usage.family_available("claude", now) else []
     return [f for f in ("claude", "gemini")
             if usage.family_available(f, now) and (f != "gemini" or gemini_client.available())]

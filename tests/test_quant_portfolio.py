@@ -124,3 +124,12 @@ def test_is_and_vwap():
     assert s.sum() == pytest.approx(400) and (s <= 0.5 * vol + 1e-9).all()
     with pytest.raises(ValueError):
         tca.vwap_schedule(vol, 10000, 0.1)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_non_finite_risk_inputs_fail_closed(bad):
+    with pytest.raises(ValueError):
+        po.portfolio_cvar([0.5, 0.5], [[0.01, bad], [0.0, 0.01]])
+    assert po.fractional_kelly(bad, 0.04) == 0.0
+    assert po.fractional_kelly(0.05, bad) == 0.0
+    assert po.fractional_kelly(0.05, 0.04, uncertainty=bad) == 0.0

@@ -3,6 +3,7 @@
 규칙 키(하나라도 참이면 무효화): price_below, price_above, bocpd_above, vix_above, vix_term_ratio_above, absorption_above,
 toxicity_above(vpin). until("YYYY-MM-DD", 뉴욕 날짜)은 규칙의 유효기한이다. 지나면 판정하지 않고 경보만 남긴다.
 가격 조건은 방향을 따른다: 롱(현물·선물 BUY)은 price_below, 선물 SHORT 는 price_above 만 본다.
+diagnostics(portfolio_opt.json 의 꼬리의존·점프·컨포멀 폭)는 선택 입력이며 '축소 검토' 경보만 낸다(청산 신호 없음).
 자료가 없거나 오래되면 경보만 남기고 청산하지 않는다. 청산은 session 이 기존 모의 장부 청산 경로로 한다.
 """
 from __future__ import annotations
@@ -18,6 +19,11 @@ EXIT_REASON = "가설 무효화(Falsification Trigger)"
 TELEMETRY_MAX_AGE_SEC = 4 * 3600      # 가장 긴 라운드 간격(장기 180분)보다 조금 길게
 MICRO_MAX_AGE_SEC = 15 * 60
 MAX_ALERTS = 200
+DIAG_MAX_AGE_SEC = 24 * 3600
+# 검토 경보 문턱(실데이터로 보정하지 않은 값)
+TAIL_LAMBDA_ALERT = 0.5
+JUMP_RATIO_ALERT = 0.25
+CONFORMAL_WIDTH_ALERT = 0.10
 PRICE_KEYS = ("price_below", "price_above")
 MARKET_KEYS = {"bocpd_above": ("bocpd_change_prob",), "vix_above": ("vix", "close"),
                "vix_term_ratio_above": ("vix_term_ratio",), "absorption_above": ("rmt", "absorption_ratio")}
@@ -98,8 +104,23 @@ def _check(pos: dict, short: bool, price, telemetry, metrics, now: datetime) -> 
     return hit, stale, bad
 
 
+def _diag_warnings(diag: dict, sym: str, held) -> list[str]:
+    """보유 종목의 진단 값이 문턱을 넘은 사유. 값이 없으면 아무것도 내지 않는다."""
+    out = []
+    for name, row in ((diag.get("tail_dependence") or {}).get(sym) or {}).items():
+        lam = _num((row or {}).get("lambda_L"))
+        if lam is not None and lam > TAIL_LAMBDA_ALERT and row.get("with") in held:
+            out.append(f"하방 꼬리의존({name}) {lam:.2f} with {row['with']}")
+    for key, limit, label in (("jump_ratio", JUMP_RATIO_ALERT, "점프 비율"),
+                              ("conformal_width", CONFORMAL_WIDTH_ALERT, "컨포멀 구간 폭")):
+        v = _num((diag.get(key) or {}).get(sym))
+        if v is not None and v > limit:
+            out.append(f"{label} {v:.2f}")
+    return out
+
+
 def evaluate(state: dict, prices: dict, telemetry: dict | None = None, micro: dict | None = None,
-             now: datetime | None = None) -> dict:
+             now: datetime | None = None, diagnostics: dict | None = None) -> dict:
     """순수 함수. state 의 현물 positions 와 futures 를 판정해 {"exits": {종목: 사유}, "alerts": [...]} 를 돌려준다.
     시세가 없는 종목은 다른 조건이 참이어도 청산 신호를 내지 않는다. micro 는 {종목: microstructure 지표}."""
     now = now or datetime.now(timezone.utc)
@@ -126,6 +147,15 @@ def evaluate(state: dict, prices: dict, telemetry: dict | None = None, micro: di
                 add("no_rule", " · ".join(bad) + (f" (서술: {str(text)[:200]})" if text else ""), rule=rule)
         except Exception as e:  # noqa: BLE001  한 포지션의 잘못된 자료가 나머지 판정을 막지 않는다
             add("stale", f"판정 오류: {type(e).__name__}")
+    held = state.get("positions") or {}                 # 진단 경보는 현물 롱만
+    for sym in held if isinstance(diagnostics, dict) else ():
+        try:
+            found = _diag_warnings(diagnostics, sym, held)
+        except (AttributeError, TypeError):
+            continue
+        if found:
+            alerts.append({"ts": ts, "symbol": sym, "kind": "diagnostic", "rule": None, "action": "alert_only",
+                           "reason": "축소 검토: " + " · ".join(found)})
     return {"exits": exits, "alerts": alerts}
 
 
@@ -149,7 +179,13 @@ def run(state: dict, prices: dict, now: datetime | None = None) -> dict:
     except (OSError, ValueError):
         telemetry = None
     micro = {t: microstructure.load(t, common.DATA) for t in (state.get("positions") or {})}
-    out = evaluate(state, prices, telemetry, micro, now)
+    now = now or datetime.now(timezone.utc)
+    try:
+        doc = common.load_json(common.DATA / "portfolio_opt.json", None)
+        diag = doc.get("diagnostics") if _fresh(doc.get("ts"), now, DIAG_MAX_AGE_SEC) else None
+    except (OSError, ValueError, AttributeError):
+        diag = None
+    out = evaluate(state, prices, telemetry, micro, now, diag)
     try:
         record(out["alerts"])
     except Exception as e:  # noqa: BLE001  경보 저장 실패가 청산 신호를 버리지 않는다

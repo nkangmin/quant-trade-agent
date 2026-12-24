@@ -56,7 +56,7 @@ def test_daily_ten_sheets_and_spy_label(tmp_path):
     assert d["microstructure_summary"]["liquidity_cliff"] == ["AAA"] and d["tca_summary"]["n"] == 1
     files = ir.write_all(d, tmp_path / "out")
     z = zipfile.ZipFile(io.BytesIO(files["xlsx"].read_bytes()))
-    assert len([n for n in z.namelist() if n.startswith("xl/worksheets/sheet")]) == 10
+    assert len([n for n in z.namelist() if n.startswith("xl/worksheets/sheet")]) == 11
     assert "TCA·포드귀속" in z.read("xl/workbook.xml").decode()
 
 

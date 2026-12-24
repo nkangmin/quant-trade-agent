@@ -11,6 +11,12 @@ import trade_journal  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _legacy_two_vendor_fusion(monkeypatch):
+    """런타임 기본은 SOLO_CLAUDE=1. 기존 2사 융합 시험은 이 고정값으로 돌고, SOLO 시험은 개별로 켠다."""
+    monkeypatch.setenv("SOLO_CLAUDE", "0")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_mode_files(tmp_path, monkeypatch):
     """테스트가 사용자의 실제 모드·후보 파일을 읽거나 쓰지 않게 한다. 모드 파일이 없으면 기본값(long)이다."""
     for name, filename in (("MODE_FILE", "mode.json"), ("DYNAMIC_FILE", "universe_dynamic.json"),
@@ -48,6 +54,7 @@ def _isolate_session(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "WATCH_DIR", tmp_path / "watch")
     import usage
     monkeypatch.setattr(usage, "cache", lambda: tmp_path / "usage.json")
+    monkeypatch.setattr(usage, "DATA", tmp_path)          # llm_usage.json·gemini_daily_calls.json 도 임시 폴더로
 
 
 @pytest.fixture(autouse=True)

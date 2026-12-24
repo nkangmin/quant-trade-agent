@@ -5,6 +5,7 @@ import contextlib
 import csv
 import functools
 import json
+import math
 import os
 import uuid
 from datetime import datetime
@@ -72,6 +73,11 @@ MDD_BUY_BLOCK = 0.15
 DEFAULT_CAPITAL = 10_000.0
 
 
+def solo_claude() -> bool:
+    """SOLO_CLAUDE(기본 켜짐): 런타임은 Claude 만 쓰고 외부 AI(Gemini·agy·codex)는 부르지 않는다. 끄려면 SOLO_CLAUDE=0."""
+    return os.environ.get("SOLO_CLAUDE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def load_env() -> None:
     try:
         from dotenv import load_dotenv
@@ -132,17 +138,43 @@ def state_file() -> Path:
     return DATA / ("portfolio_state.json" if is_paper() else "portfolio_state_live.json")
 
 
+class LedgerCorrupt(RuntimeError):
+    """장부 파일이 있는데 읽을 수 없거나 값이 깨졌다. 빈 장부로 바꾸지 않고 멈춘다."""
+
+
+def _check_ledger(st, path) -> None:
+    """금액·수량이 유한한 숫자인지 확인한다. 아니면 LedgerCorrupt."""
+    try:
+        nums = [st["cash_usd"]]
+        nums += [st[k] for k in ("initial_capital", "peak_equity", "prev_equity") if st.get(k) is not None]
+        nums += list((st.get("last_prices") or {}).values())
+        for p in (st.get("positions") or {}).values():
+            nums += [p["qty"], p["avg_price"]]
+        for f in st.get("futures") or []:
+            nums += [f["qty"], f["entry"]]
+        if not all(math.isfinite(float(n)) for n in nums):
+            raise ValueError("NaN/Inf")
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        raise LedgerCorrupt(f"장부 손상: {path} ({type(e).__name__}: {e}). 백업에서 복구하기 전에는 주문하지 않습니다.") from e
+
+
 def load_state(path: Path | None = None) -> dict:
     path = path or state_file()
-    st = load_json(path, None)
-    if not st:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            st = json.load(f)
+    except FileNotFoundError:
         st = default_state()
+    except ValueError as e:
+        raise LedgerCorrupt(f"장부 손상: {path} ({e}). 백업에서 복구하기 전에는 주문하지 않습니다.") from e
+    _check_ledger(st, path)
     for k, v in default_state().items():
         st.setdefault(k, v)
     return st
 
 
 def save_state(state: dict, path: Path | None = None) -> None:
+    _check_ledger(state, path or state_file())     # 깨진 값은 저장하지 않는다(직전 장부 유지)
     save_json(path or state_file(), state)
 
 

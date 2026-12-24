@@ -80,3 +80,9 @@ def test_guard_cycle_breaker_margin_expiry_and_normal():
     r = b.guard_cycle(st, {"MNQ": 26400.0}, None, 0.025, TODAY)
     assert r and "만기" in r[0]["reason"]
     assert b.guard_cycle(common.default_state(1.0), {}, -0.5, 0.025, TODAY) == []                       # 선물 없음
+
+def test_flatten_without_price_keeps_position():
+    st = common.default_state(100000.0)
+    b.open_position(st, order(qty=1), TODAY)
+    st.pop("futures_prices", None)
+    assert b.flatten_all(st, {}) == [] and st["futures"]          # 진입가로 체결을 지어내지 않는다

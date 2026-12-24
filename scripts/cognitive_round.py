@@ -298,6 +298,132 @@ def _stress_attacker(callers, route=None):
     return attack
 
 
+_VETO_RE = re.compile(r'"veto(?:_request)?"\s*:\s*"?(?:true|yes|1)\b', re.I)
+
+
+def _red_team(symbol: str, ctx: str, callers, route=None) -> tuple[tuple[dict, dict, bool] | None, str | None]:
+    """격리된 레드팀 호출 1회. (b)의 믿음·융합값은 넘기지 않는다. ((믿음, 스트레스, 거부), None) 또는 (None, 사유)."""
+    prompt = (f"격리된 레드팀이다. {symbol} 을 지금 롱 진입하면 {HORIZON}일 안에 실패한다고 가정하고, 실패 경로(국면 급변·상관 급등·유동성 절벽·"
+              "쏠림·숨은 이벤트)를 반드시 점검하라. 다른 분석가의 결론은 주어지지 않는다. ANIP 믿음 필드(model_family=claude)에 "
+              '"penalties":{"regime_fragility","tail_correlation","liquidity_cliff","factor_crowding","hidden_event"}(각 0~1), '
+              f'"veto":true|false 를 더한 JSON 하나만. 스키마: {_SCHEMA}\n{ctx}')
+    res = (route or llm_router.route)("red_team_claude", prompt, callers)
+    if not res.get("ok"):
+        return None, "llm_unavailable"
+    vetoed = bool(_VETO_RE.search(res["text"]))     # 다른 필드가 깨져도 거부는 잃지 않는다
+    try:
+        raw = json.loads(re.search(r"\{.*\}", res["text"], re.S).group(0))
+        raw.update(model_family=res["family"], symbol=symbol, agent_id="claude-red_team", model_id=f"{res['family']}:{res['tier']}")
+        veto = vetoed
+        stress = anip.validate_stress({"attacker_family": res["family"], "target_family": "claude", "symbol": symbol,
+                                       "penalties": raw.get("penalties"), "veto_request": veto, "evidence_ids": ["red_team"]})
+        return (anip.validate_belief(raw), stress, veto), None
+    except (AttributeError, ValueError, TypeError, anip.AnipError) as e:
+        return None, "veto_unparsed" if vetoed else f"parse:{type(e).__name__}"
+
+
+RED_KEY, ROUND_KEY = "_red_team", "_round"      # pre 캐시의 종목 아닌 키(종목 키는 대문자 티커)
+
+
+def _red_vetoed(red, why) -> bool:
+    return bool(red and red[2]) or why == "veto_unparsed"
+
+
+def _red_record(red, why) -> dict:
+    if red:
+        return {"belief": red[0], "stress": red[1], "veto": bool(red[2]), "why": None}
+    return {"belief": None, "stress": None, "veto": why == "veto_unparsed", "why": why}
+
+
+def _cached_red_team(pre_file, sym: str, bus_path=None):
+    """pre 단계 레드팀 결과를 재사용한다(두 번째 호출 없음). 없으면 None. 캐시가 없어도 이번 라운드 잠금이 버스에 있으면 거부로 본다."""
+    try:
+        if datetime.now().timestamp() - Path(pre_file).stat().st_mtime > ROUND_MAX_AGE_SEC:
+            return None             # 낡은 캐시는 이번 라운드 것이 아니다: 새로 부른다
+    except OSError:
+        return None
+    doc = common.load_json(pre_file, {}) or {}
+    rec = (doc.get(RED_KEY) or {}).get(sym) if isinstance(doc, dict) else None
+    if isinstance(rec, dict):
+        if rec.get("belief") is not None:
+            try:
+                b, st = anip.validate_belief(rec["belief"]), anip.validate_stress(rec["stress"])
+                return (b, st, bool(rec.get("veto"))), None
+            except (anip.AnipError, KeyError, TypeError, ValueError):
+                pass
+        if rec.get("veto"):
+            return None, "veto_unparsed"
+        return None, rec.get("why") or "cache_invalid"
+    rid = doc.get(ROUND_KEY) if isinstance(doc, dict) else None
+    ent = (anip_bus.latest(bus_path).get("symbols") or {}).get(sym) or {}
+    f = ent.get("fused") or {}
+    if rid and f.get("red_team_lock") and f.get("pre_round") == rid:
+        return None, "veto_unparsed"
+    return None
+
+
+def _fresh_pre(pre_file) -> dict | None:
+    """이번 라운드(ROUND_MAX_AGE_SEC 이내) pre 캐시. 없거나 낡았거나 깨졌으면 None."""
+    try:
+        if datetime.now().timestamp() - Path(pre_file).stat().st_mtime > ROUND_MAX_AGE_SEC:
+            return None
+    except OSError:
+        return None
+    doc = common.load_json(pre_file, {})
+    return doc if isinstance(doc, dict) else None
+
+
+def _round_lock(pre_file, sym: str, bus_path=None) -> str | None:
+    """같은 라운드 pre 레드팀 거부 잠금이 있으면 그 라운드 id(없으면 "pre"), 없으면 None. 모든 단계가 따른다."""
+    doc = _fresh_pre(pre_file)
+    if doc is None:
+        return None
+    rid = doc.get(ROUND_KEY)
+    rec = (doc.get(RED_KEY) or {}).get(sym)
+    if isinstance(rec, dict) and rec.get("veto"):
+        return rid or "pre"
+    f = (((anip_bus.latest(bus_path).get("symbols") or {}).get(sym) or {}).get("fused") or {})
+    if rid and f.get("red_team_lock") and f.get("pre_round") == rid:
+        return rid
+    return None
+
+
+def _shrink_bus_entry(sym: str, bus_path=None) -> bool:
+    """pre 레드팀이 없을 때 집행 전에 기존 버스 항목을 0.8배로 줄인다. 줄이기만 하고 항목(발행 시각)당 한 번, 신선도(ts)는 늘리지 않는다."""
+    doc = anip_bus.latest(bus_path)
+    ent = (doc.get("symbols") or {}).get(sym)
+    if not isinstance(ent, dict):
+        return False                 # 항목이 없으면 발행하지 않는다(없음은 기존 한도만 적용: 완화 아님)
+    f = dict(ent.get("fused") or {})
+    f.setdefault("ts_utc", doc.get("ts"))       # 원래 시각 유지: 낡은 항목의 수명을 늘리지 않는다
+    mark = str(f.get("ts_utc"))
+    if not f.get("ok") or f.get("pre_shrunk") == mark:
+        return False
+    try:
+        old_sm = min(max(float(f.get("size_multiplier", 0.0)), 0.0), 1.0)
+        old_kelly = float(ent.get("kelly", 0.0))
+    except (TypeError, ValueError):
+        old_sm, old_kelly = 0.0, 0.0
+    f["size_multiplier"] = round(old_sm * UNCONFIGURED_SHRINK, 5)
+    f["pre_shrunk"] = mark
+    try:
+        new = anip_bus.publish(sym, ent.get("beliefs") or [], f, ent.get("stress") or [], bus_path)["symbols"][sym]
+        if float(new.get("kelly", 0.0)) > max(old_kelly, 0.0) * UNCONFIGURED_SHRINK + 1e-5:     # 재계산이 키우면(반올림 오차 초과) 0 으로 잠근다
+            f["size_multiplier"] = 0.0
+            anip_bus.publish(sym, ent.get("beliefs") or [], f, ent.get("stress") or [], bus_path)
+    except Exception:       # noqa: BLE001
+        return False
+    return True
+
+
+def _publish_red_lock(sym: str, fused: dict, prior: dict, red, why, rid, bus_path=None) -> None:
+    """레드팀 거부를 집행 전에 버스에 잠금으로 올린다. 크기 0 → 켈리 0 → risk_calculator 가 BUY 를 거부한다."""
+    base = dict(fused) if fused.get("ok") else {"ok": False, "symbol": sym}
+    lock = {**base, "size_multiplier": 0.0, "direction": "FLAT", "short_kelly": 0.0, "ts_utc": anip.now_utc(),
+            "red_team": {"status": "veto", "why": why or "veto", "phase": "pre"}, "red_team_lock": True, "pre_round": rid}
+    anip_bus.publish(sym, [prior] + ([red[0]] if red else []), lock, [red[1]] if red else [], bus_path)
+
+
 def _micro_feats(symbol: str, now: datetime | None = None) -> dict:
     """신선한 미시구조 지표만. 호가·체결 시각이 없거나 오래됐으면 그 항목은 쓰지 않는다."""
     m = microstructure.load(symbol, common.DATA)
@@ -327,9 +453,11 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
     market = market or {}
     prior, feats = _prior(sym, charts, market)
     rule = feats.get("falsification_rule", {})         # 봉 부족이면 빈 규칙(감시는 경보만)
+    solo = llm_router.solo_claude()
     beliefs = [prior]
     roles: list[dict] = []
     notes: list[str] = []
+    pre_red, pre_why, rid = None, None, None
     if phase == "pre":
         publish = False
     pre_file = Path(pre_path) if pre_path else common.DATA / "anip_pre.json"
@@ -348,19 +476,26 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
         ctx = _news_text(sym, market, news) + events
         task = "corpus_macro" if len(ctx) > 2000 else "event_parse"
         g, why = None, None
-        if phase == "fuse":          # pre 단계에서 받은 Gemini 믿음을 재사용한다(중복 호출 없음)
+        if phase == "fuse" and not solo:          # pre 단계에서 받은 Gemini 믿음을 재사용한다(중복 호출 없음)
             for x in ((common.load_json(pre_file, {}) or {}).get(sym) or []):
                 try:
                     g = anip.validate_belief(x)
                 except anip.AnipError:
                     g = None
-        if g is None and not (phase == "fuse" and gemini_down_in_pre(pre_file, sym)):
+        if g is None and not solo and not (phase == "fuse" and gemini_down_in_pre(pre_file, sym)):
             g, why = _llm_belief(task, f"{sym} 뉴스·거시 방향 믿음({_BOTH})을 ANIP JSON 하나로만 낸다(model_family=gemini). 사전확률: {base}. 스키마: {_SCHEMA}\n{ctx}",
                                  callers, sym, router, event_ids)
+        if phase == "pre" and solo:      # 격리 레드팀은 조율자(18·19) 전에 한 번만 부르고 결과를 pre 캐시에 둔다
+            pre_red, pre_why = _red_team(sym, ctx, callers, router)
+            if pre_why:
+                notes.append(f"red_team:{pre_why}")
         if phase == "pre":
             try:
                 doc = common.load_json(pre_file, {}) or {}
                 doc[sym] = [g] if g else []
+                rid = doc.setdefault(ROUND_KEY, hashlib.sha256(f"{sym}{anip.now_utc()}{id(doc)}".encode()).hexdigest()[:12])
+                if solo and not ((doc.get(RED_KEY) or {}).get(sym) or {}).get("veto"):     # 같은 라운드 거부는 재실행이 덮지 않는다
+                    doc.setdefault(RED_KEY, {})[sym] = _red_record(pre_red, pre_why)
                 common.save_json(pre_file, doc)
             except Exception:      # noqa: BLE001
                 pass
@@ -369,13 +504,23 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
         elif why:
             notes.append(f"gemini:{why}")
         # gemini_role.py 의 분석 역할 믿음. 아래에서 이것 없는 결과를 상한으로 삼는다.
-        roles = [] if phase == "pre" else _debate_beliefs(sym, debate_path, "gemini", cutoff_file)
+        roles = [] if phase == "pre" or solo else _debate_beliefs(sym, debate_path, "gemini", cutoff_file)
     cal = calibration if calibration is not None else model_calibration.weights(anip.FAMILIES)
-    unconfigured = bool(use_llm) and not gemini_client.available()      # 키 미설정 ≠ 런타임 실패
+    unconfigured = bool(use_llm) and not solo and not gemini_client.available()      # 키 미설정 ≠ 런타임 실패
     expected = tuple(llm_router.fusion_expected_families()) or ("claude",) if unconfigured else EXPECTED
+    if solo:
+        expected = ("claude",)         # 외부 가족이 없다고 벌점을 주지 않는다
     fused = belief_fusion.fuse(beliefs, calibration=cal, expected_families=expected)
     if unconfigured:
         notes.append("gemini:unconfigured")
+    if phase == "pre" and _red_vetoed(pre_red, pre_why):     # 거부만 발행한다(거부 없음은 발행하지 않아 기존 잠금을 약화하지 않는다)
+        _publish_red_lock(sym, fused, prior, pre_red, pre_why, rid, bus_path)
+        fused = {**fused, "red_team": {"status": "veto", "why": pre_why or "veto", "phase": "pre"}}
+        if fused.get("ok"):
+            fused["size_multiplier"] = 0.0
+    elif phase == "pre" and solo and use_llm and pre_red is None:      # 레드팀 불가·파싱 실패: 집행 전에 기존 항목을 줄인다
+        _shrink_bus_entry(sym, bus_path)
+    lock = _round_lock(pre_file, sym, bus_path)          # 같은 라운드 잠금은 어느 단계(full·fuse·재질의)에서도 풀리지 않는다
     escalated = None
     if fused.get("ok") and fused.get("need_more_data") and use_llm and phase != "pre":      # JSD>0.35: 정확히 1회만 재질의
         events, event_ids = _corpus_block(sym, corpus_path)
@@ -397,7 +542,23 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
     if unconfigured:          # 단일 가족 의견: 완만하게만 축소(줄이기만 한다)
         fused["size_multiplier"] = round(fused.get("size_multiplier", 0.0) * UNCONFIGURED_SHRINK, 5)
         fused["gemini_unconfigured"] = True
-    attacker = _stress_attacker(callers, router) if use_llm and phase != "pre" else None
+    attacker = None
+    if use_llm and phase != "pre" and solo:
+        cached = _cached_red_team(pre_file, sym, bus_path) if phase == "fuse" else None
+        if cached is not None:
+            red, why = cached
+        else:
+            events, _ = _corpus_block(sym, corpus_path)
+            red, why = _red_team(sym, _news_text(sym, market, news) + events, callers, router)
+        if red:
+            fused = belief_fusion.red_team_cap(fused, beliefs, red[0], red[2])
+            attacker = lambda _f, _fam: dict(red[1])                      # noqa: E731  같은 호출의 페널티를 쓴다
+        else:                  # 반증을 못 받았으면 지어내지 않고 알린 뒤 완만히 줄인다
+            fused["size_multiplier"] = 0.0 if why == "veto_unparsed" else round(fused["size_multiplier"] * UNCONFIGURED_SHRINK, 5)
+            fused["red_team"] = {"status": "veto" if why == "veto_unparsed" else "missing", "why": why}
+            notes.append(f"red_team:{why}")
+    elif use_llm and phase != "pre":
+        attacker = _stress_attacker(callers, router)
     if attacker and roles:       # 두 번 평가해도 공격 호출은 한 번
         attacker = _once(attacker)
     stress_feats = {"tail_corr": max(0.0, (feats.get("corr_qqq", 0.0) - 0.6) / 0.4) * 0.5, "event_risk": min(1.0, feats.get("branching", 0.0) * 0.5)}
@@ -432,6 +593,15 @@ def run_symbol(symbol: str, charts=None, market: dict | None = None, callers: di
     fused["direction"] = side
     fused["short_kelly"] = round(short, 5)
     fused["ts_utc"] = anip.now_utc()
+    lock = lock or _round_lock(pre_file, sym, bus_path)
+    if lock:
+        if (fused.get("red_team") or {}).get("status") != "veto":
+            fused["red_team"] = {"status": "veto", "why": "pre_lock", "phase": "pre"}
+        fused["red_team_lock"], fused["pre_round"] = True, lock
+    rt = fused.get("red_team") or {}
+    if rt.get("status") == "veto" or rt.get("veto"):
+        fused["size_multiplier"] = 0.0         # 거부는 어떤 경로로도 풀리지 않는다(같은 라운드 fuse 가 pre 잠금을 풀지 않음)
+        kelly, short, fused["short_kelly"] = 0.0, 0.0, 0.0
     if publish:
         anip_bus.publish(sym, beliefs, fused, stress, bus_path)
     return {"symbol": sym, "ok": True, "fused": fused, "beliefs": beliefs, "stress": stress, "stress_multiplier": round(stm, 5),
@@ -463,6 +633,7 @@ def brief_row(res: dict) -> dict:
             "direction": f.get("direction", "FLAT"), "short_kelly": f.get("short_kelly", 0.0),
             "falsification_trigger": _trigger(res.get("beliefs") or []), "falsification_rule": res.get("falsification_rule", {}),
             "families_present": f.get("families_present", []),
+            "red_team": (f.get("red_team") or {}).get("status"),
             "escalated": bool(res.get("escalated")), "ok": bool(res.get("ok"))}
 
 
@@ -473,7 +644,16 @@ def run_round_symbols(symbols, charts=None, market: dict | None = None, callers:
     rows, results = {}, {}
     if phase == "pre":
         try:
-            common.save_json(Path(pre_path) if pre_path else common.DATA / "anip_pre.json", {})
+            pre_file = Path(pre_path) if pre_path else common.DATA / "anip_pre.json"
+            old = _fresh_pre(pre_file) or {}
+            kept = {s: r for s, r in (old.get(RED_KEY) or {}).items() if isinstance(r, dict) and r.get("veto")}   # 같은 라운드 재실행은 거부를 풀지 않는다
+            if old.get(ROUND_KEY):
+                for s, ent in (anip_bus.latest(bus_path).get("symbols") or {}).items():
+                    f = (ent or {}).get("fused") or {}
+                    if f.get("red_team_lock") and f.get("pre_round") == old[ROUND_KEY]:
+                        kept.setdefault(s, _red_record(None, "veto_unparsed"))
+            new = {ROUND_KEY: hashlib.sha256(anip.now_utc().encode() + str(id(rows)).encode()).hexdigest()[:12]}
+            common.save_json(pre_file, {**new, RED_KEY: kept} if kept else new)
         except Exception:      # noqa: BLE001
             pass
     for s in dict.fromkeys(str(x).upper() for x in symbols or [] if x):

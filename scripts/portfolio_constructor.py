@@ -6,6 +6,8 @@
 깎기는 비중을 줄이기만 한다(다시 키우지 않는다). 실제 주문은 언제나 risk_calculator 판정을 따로 거친다.
 자료가 없거나 5일 넘게 낡았으면 빈 제안이다. CME 선물은 ETF 대용(etf_proxy)으로 표시한다.
 slices 의 qty 는 부호가 있다(음수 = 줄이기).
+낙폭 쿠션(Grossman-Zhou)은 위험자산 총비중 상한에 0~1 을 곱할 뿐이다. 낙폭 정보가 없으면 1(기존과 동일).
+diagnostics(꼬리의존·점프·컨포멀 폭)는 참고값이며 비중을 바꾸지 않는다. 값이 없으면 None.
 """
 from __future__ import annotations
 
@@ -26,7 +28,11 @@ import loss_guard  # noqa: E402
 import modes  # noqa: E402
 import risk_calculator as rc  # noqa: E402
 import risk_policy  # noqa: E402
+import safety  # noqa: E402
+from quant_core import conformal_drift as cd  # noqa: E402
+from quant_core import dependence_copula as dc  # noqa: E402
 from quant_core import execution_tca as tca  # noqa: E402
+from quant_core import jump_and_vol as jv  # noqa: E402
 from quant_core import portfolio_opt as po  # noqa: E402
 
 METHOD = "rmt+ledoit_wolf>hrp/nco>black_litterman>cvar>clip"
@@ -35,6 +41,8 @@ MIN_OBS, MAX_OBS = 60, 250
 ANIP_HORIZON = 5        # cognitive_round.HORIZON (일봉 수): 기대수익을 하루치로 나눈다
 STEPS = 5
 EPS = 1e-9
+TAIL_MAX_ASSETS = 8     # 꼬리의존은 비중이 큰 위험자산끼리만(쌍 수 제한)
+MIN_JUMP_BARS = 30      # 점프 검정에 필요한 당일 5분 수익률 수
 
 
 def _when(value) -> datetime | None:
@@ -93,6 +101,77 @@ def _optimize(R: np.ndarray, assets: list[str], beliefs: list[dict], notes: list
     if res["mode"] != "target":
         notes.append("CVaR 목표를 만족하는 해가 없어 CVaR 최소 해를 사용")
     return np.clip(res["weights"][:n], 0, None)
+
+
+def _drawdown_scale(peak, equity) -> dict:
+    """고점·현재 자산 → GZ 배수. 값이 없거나 깨졌으면 배수 1 (available=False)."""
+    try:
+        p, e = float(peak), float(equity)
+        if not (math.isfinite(p) and math.isfinite(e) and p > 0 and e > 0):
+            raise ValueError
+    except (TypeError, ValueError):
+        return {"available": False, "multiplier": 1.0, "drawdown": None}
+    p = max(p, e)
+    return {"available": True, "multiplier": po.grossman_zhou_scale([p, e]), "drawdown": round(1 - e / p, 4)}
+
+
+def _finite_or_none(x) -> float | None:
+    return round(float(x), 4) if math.isfinite(float(x)) else None
+
+
+def _tail_dependence(R: np.ndarray, assets: list[str], idx: list[int]) -> dict:
+    """idx 종목 쌍의 하방 꼬리의존 λ_L. 종목마다 가장 큰 값(상대 종목 포함)."""
+    out: dict = {}
+    for n, i in enumerate(idx):
+        for j in idx[n + 1:]:
+            for name, fn in (("student_t", dc.student_t_lower_tail), ("clayton", dc.clayton_lower_tail)):
+                lam = _finite_or_none(fn(R[:, i], R[:, j])["lambda_L"])
+                if lam is None:
+                    continue
+                for a, b in ((i, j), (j, i)):
+                    row = out.setdefault(assets[a], {})
+                    if lam > row.get(name, {}).get("lambda_L", -1.0):
+                        row[name] = {"lambda_L": lam, "with": assets[b]}
+    return out
+
+
+def _jump_ratio(symbol: str, data: Path, now: datetime) -> float | None:
+    """마지막 거래일 5분 수익률의 BNS 점프 비율 J/RV. 봉이 부족·낡음·NaN 이면 None."""
+    try:
+        bars = (common.load_json(data / "charts" / f"{symbol}.json", {}) or {}).get("m5") or []
+        if not bars or not _fresh(bars[-1][0], now):
+            return None
+        day = _when(bars[-1][0]).date()
+        px = np.array([float(b[4]) for b in bars if _when(b[0]).date() == day])
+        if len(px) <= MIN_JUMP_BARS or not (np.isfinite(px).all() and (px > 0).all()):
+            return None
+        res = jv.bns_jump_ratio(np.diff(px) / px[:-1])
+        return _finite_or_none(res["J"] / res["rv"]) if res["rv"] > 0 else None
+    except (OSError, ValueError, TypeError, IndexError, AttributeError):
+        return None
+
+
+def _conformal_width(r: np.ndarray) -> float | None:
+    """다음 하루 수익률의 90% 컨포멀 구간 폭. 자료 부족·NaN 이면 None."""
+    if not np.isfinite(r).all() or not (r != 0).any():
+        return None
+    band = cd.aci_intervals(np.append(r, np.nan))      # 마지막 칸 = 아직 모르는 다음 날
+    return _finite_or_none(band["hi"][-1] - band["lo"][-1])
+
+
+def _diagnostics(R: np.ndarray, assets: list[str], w: dict, data: Path, now: datetime) -> dict:
+    risky = [i for i, s in enumerate(assets) if modes.is_risk_asset(s)]
+    top = sorted(risky, key=lambda i: -w[assets[i]])[:TAIL_MAX_ASSETS]
+    out: dict = {}
+    for name, fn in (("tail_dependence", lambda: _tail_dependence(R, assets, top)),
+                     ("jump_ratio", lambda: {s: _jump_ratio(s, data, now) for s in assets}),
+                     ("conformal_width", lambda: {s: _conformal_width(R[:, i]) for i, s in enumerate(assets)})):
+        try:
+            out[name] = fn()
+        except Exception as e:  # noqa: BLE001  진단 실패가 제안을 비우지 않는다
+            out[name] = None
+            out.setdefault("errors", []).append(f"{name}: {type(e).__name__}")
+    return out
 
 
 def _slices(symbol: str, qty: int, px: float, sigma: float, adv: float, data: Path) -> list[dict]:
@@ -164,6 +243,9 @@ def _build(data: Path, now: datetime) -> dict:
             notes.append(f"{sym}: 일봉 자료 없음·부족·낡음으로 제외")
             continue
         d = d.tail(MAX_OBS + 1)
+        if d["close"].nunique() < 2:      # 분산 0 이면 공분산 최적화가 전체를 비운다
+            notes.append(f"{sym}: 가격 변동 없음(멈춘 자료)으로 제외")
+            continue
         series[sym] = pd.Series(d["close"].to_numpy(float), index=d["t"].to_numpy())
         frames[sym] = d
     if not series:
@@ -171,6 +253,12 @@ def _build(data: Path, now: datetime) -> dict:
     closes = pd.concat(series, axis=1, join="inner").sort_index()
     if len(closes) <= MIN_OBS:
         return _empty([*notes, "공통 거래일이 부족하다"], now)
+    flat = [s for s in closes.columns if closes[s].nunique() < 2]     # 공통 구간에서만 멈춘 종목
+    if flat:
+        notes += [f"{s}: 가격 변동 없음(멈춘 자료)으로 제외" for s in flat]
+        closes = closes.drop(columns=flat)
+        if closes.empty or not len(closes.columns):
+            return _empty([*notes, "쓸 수 있는 가격 자료가 없다"], now)
     assets = list(closes.columns)
     R = closes.pct_change().iloc[1:].to_numpy(float)
     sigma = R.std(axis=0, ddof=1)
@@ -219,7 +307,7 @@ def _build(data: Path, now: datetime) -> dict:
             if vol_cap is not None and s not in modes.INDEX_ETFS:
                 cap = min(cap, vol_cap)
         w[s] = min(w[s], cap)
-        no_add = bool(frozen) or row is None or (pod == "shield" and risk) or rc.is_earnings_blackout(earnings.get(s), now.date())
+        no_add = bool(frozen) or row is None or (pod == "shield" and risk) or rc.is_earnings_blackout(earnings.get(s), now.astimezone(safety.NY).date() if safety.NY else now.date())
         if row is not None:
             if str(row.get("direction", "")).upper() == "SHORT":
                 w[s] = 0.0               # 현물은 롱 전용
@@ -275,6 +363,11 @@ def _build(data: Path, now: datetime) -> dict:
             w[s] *= f
         notes.append(f"CVaR {loss_guard.CVAR_LIMIT:.0%}: 위험자산 x{f:.2f}")
 
+    # 낙폭 쿠션은 맨 마지막: 앞의 비례 축소가 여유를 다른 자산에 돌려주지 않게
+    cushion = _drawdown_scale(state.get("peak_equity"), rc.equity(state, prices))
+    if cushion["multiplier"] < 1.0:
+        scale(risky, cap_regime * cushion["multiplier"] - other_risk, f"낙폭 {cushion['drawdown']:.1%} 쿠션")
+
     rows = []
     for i, s in enumerate(assets):
         target = math.floor(w[s] * 1e4) / 1e4        # 내림: 반올림으로 한도를 넘지 않게
@@ -291,7 +384,8 @@ def _build(data: Path, now: datetime) -> dict:
                      "impact_bps": None if impact is None else round(impact, 2), "etf_proxy": proxies.get(s)})
     cash = 1.0 - sum(r["target_weight"] for r in rows) - sum(other.values())
     return {"ts": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "method": METHOD, "rows": rows,
-            "cash_weight": round(min(max(cash, 0.0), 1.0), 4), "notes": notes}
+            "cash_weight": round(min(max(cash, 0.0), 1.0), 4), "notes": notes,
+            "diagnostics": {"drawdown_cushion": cushion, **_diagnostics(R, assets, w, data, now)}}
 
 
 def main(argv=None) -> int:

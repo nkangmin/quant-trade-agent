@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -27,12 +29,38 @@ import session  # noqa: E402
 import trade_journal  # noqa: E402
 from common import DATA, UNIVERSE, equity, is_paper, load_env, load_state, save_state  # noqa: E402
 from risk_calculator import load_market_meta, validate_orders  # noqa: E402
-from safety import (LiveLimits, apply_capital_cap, check_live_guard, live_autonomy_status, make_client_order_id,  # noqa: E402
+from safety import (NY, LiveLimits, apply_capital_cap, check_live_guard, live_autonomy_status, make_client_order_id,  # noqa: E402
                     market_open, notify)
+
+MARKET_MAX_AGE_DAYS = 5   # 실전 신규 매수: market_meta.json 의 수집일(date)이 이보다 오래되면 차단
+PROPOSAL_MAX_AGE_SEC = 12 * 3600   # CLI 집행: 이보다 오래된 제안서의 매수는 거부
+
+
+def market_staleness(market: dict, now: datetime | None = None) -> str | None:
+    """실전 전용. fetch_market_data.py 의 'price_asof'(마지막 봉 날짜, 우선)와 'date'(수집일)가 없거나 깨졌거나 5일 넘게
+    낡았으면 사유, 아니면 None. price_asof 키가 없는 옛 파일은 date 만 본다."""
+    market = market or {}
+    if now is not None:
+        ref = (now.astimezone(NY) if NY is not None and now.tzinfo else now).date()
+    else:
+        ref = datetime.now(NY).date() if NY is not None else date.today()
+    fields = [("price_asof", "마지막 봉 날짜")] if "price_asof" in market else []
+    for key, label in fields + [("date", "수집일")]:
+        raw = market.get(key)
+        try:
+            asof = date.fromisoformat(str(raw)[:10])
+        except (TypeError, ValueError):
+            return f"시세 {label}({key}) 없음/해석 불가({raw!r}): 실전 신규 매수 차단"
+        age = (ref - asof).days
+        if age > MARKET_MAX_AGE_DAYS or age < -1:      # 한국 시각 수집은 뉴욕 날짜보다 하루 앞설 수 있다
+            return f"시세 {label} {asof} 이 {age}일 전(허용 {MARKET_MAX_AGE_DAYS}일): 실전 신규 매수 차단"
+    return None
 
 WAIT_FIRST = 180   # 지정가 전송 후 체결 확인까지 3분
 WAIT_SECOND = 120  # 정정 후 추가 2분
 TERMINAL_OK = {"FILLED"}
+CLOSED = {"FILLED", "CANCELED", "CANCELLED", "REJECTED", "EXPIRED"}   # 토스 상태 문자열은 실계좌 미확인: 목록 밖이면 UNKNOWN
+MAX_REPRICE_UP = 0.005   # 매수 정정가는 승인 지정가의 +0.5% 까지. 넘으면 정정하지 않고 취소한다.
 
 
 def _filled(order: dict) -> tuple[Decimal, Decimal]:
@@ -61,42 +89,90 @@ def execute_with_reconciliation(client, order: dict, sleep=time.sleep,
     ※ 정정 전 원주문 체결분(fq, fp)을 보존하고, 정정 주문 체결분(fq2, fp2)과 수량 합산/가중평균한다.
       (정정 주문의 filledQuantity 가 '누적'이 아니라 '정정 주문분만'이라는 가정 — 실계좌 소액 테스트로 확인할 것)"""
     sym, side, qty = order["ticker"], order["side"].upper(), order["qty"]
-    r = client.place_order(sym, side, _qty_arg(qty), "LIMIT", order["limit_price"],
-                           client_order_id=client_order_id)
-    oid = r["orderId"]
-    log = [f"주문전송 {side} {sym} x{qty} @ {order['limit_price']} (orderId={oid})"]
+    try:
+        r = client.place_order(sym, side, _qty_arg(qty), "LIMIT", order["limit_price"],
+                               client_order_id=client_order_id)
+        oid0 = r["orderId"]     # 응답 모양이 다르면 접수 여부를 알 수 없다
+    except Exception as e:      # 접수됐는지 알 수 없다
+        return {"status": "UNKNOWN", "filled_qty": 0.0, "avg_price": 0.0, "method": "지정가→전송 오류",
+                "log": [f"주문전송 오류({type(e).__name__}) {side} {sym} x{qty}: 증권사 앱에서 접수 여부 확인 필요"]}
+    track = {"oid": oid0, "kept_q": Decimal("0"), "kept_p": Decimal("0")}
+    log = [f"주문전송 {side} {sym} x{qty} @ {order['limit_price']} (orderId={track['oid']})"]
+    try:
+        return _reconcile(client, order, track, log, sleep, wait_first, wait_second)
+    except Exception as e:      # 전송 뒤의 실패: 주문이 열린 채 남지 않게 취소를 시도하고 알 수 있는 체결분만 돌려준다
+        log.append(f"전송 뒤 오류({type(e).__name__}) → 취소 시도. 정정 주문이 열려 있을 수 있으니 증권사 앱에서 미체결 확인")
+        q, p = track["kept_q"], track["kept_p"]
+        try:
+            client.cancel_order(track["oid"])
+        except Exception as e2:
+            log.append(f"취소 실패({type(e2).__name__}): 증권사 앱에서 미체결 확인 필요")
+        try:
+            q2, p2 = _filled(client.get_order(track["oid"]))
+            q, p = merge_fills(q, p, q2, p2)
+        except Exception as e3:
+            log.append(f"체결 조회 실패({type(e3).__name__}): 다음 동기화에서 맞춘다")
+        return {"status": "UNKNOWN", "filled_qty": float(q), "avg_price": float(p), "method": "지정가→오류", "log": log}
 
+
+def _reconcile(client, order: dict, track: dict, log: list, sleep, wait_first: int, wait_second: int) -> dict:
+    sym, side, qty = order["ticker"], order["side"].upper(), order["qty"]
+    oid = track["oid"]
     sleep(wait_first)
     o = client.get_order(oid)
     fq, fp = _filled(o)
+    if o.get("status") in TERMINAL_OK and not fq > 0:     # 체결인데 수량이 없다: 0주 체결로 넘기면 손절 없는 보유가 생긴다
+        return {"status": "UNKNOWN", "filled_qty": 0.0, "avg_price": 0.0, "method": "지정가", "log": log}
     if o.get("status") in TERMINAL_OK or fq >= Decimal(str(qty)):
         return {"status": "FILLED", "filled_qty": float(fq), "avg_price": float(fp), "method": "지정가", "log": log}
+    if o.get("status") in CLOSED:      # 이미 닫힌 주문은 정정·취소하지 않는다
+        return {"status": "PARTIAL_CANCELED" if fq > 0 else "CANCELED", "filled_qty": float(fq),
+                "avg_price": float(fp), "method": "지정가", "log": log}
 
     bid, ask = client.get_best_quotes(sym)
     new_px = ask if side == "BUY" else bid
-    if new_px and new_px > 0:
+    too_high = side == "BUY" and new_px and float(new_px) > float(order["limit_price"]) * (1 + MAX_REPRICE_UP)
+    if too_high:
+        log.append(f"최우선호가 {new_px} 가 승인 지정가 {order['limit_price']} 의 허용폭 초과 → 정정하지 않음")
+    if new_px and new_px > 0 and not too_high:
         # 정정 전에 원주문 체결분 보존
         kept_q, kept_p = fq, fp
         if kept_q > 0:
             log.append(f"원주문 부분체결 보존: {kept_q}주 @ {kept_p} (금액 {kept_q * kept_p})")
         m = client.modify_order(oid, new_px)
-        oid = m["orderId"]
+        old_oid, oid = oid, m.get("orderId")
+        if not oid:
+            raise KeyError("정정 응답에 orderId 없음")
+        track.update(oid=oid, kept_q=kept_q, kept_p=kept_p)      # 정정 성공 뒤에만: 실패하면 원주문 조회가 체결분을 다시 준다
         log.append(f"3분 미체결 → 최우선호가 {new_px} 로 정정 (newOrderId={oid})")
+        q1, p1 = _filled(client.get_order(old_oid))     # 조회와 정정 사이의 원주문 체결까지 확정
+        if q1 > kept_q:
+            kept_q, kept_p = q1, p1
+            track.update(kept_q=kept_q, kept_p=kept_p)
         sleep(wait_second)
         o2 = client.get_order(oid)
         fq2, fp2 = _filled(o2)
         tq, avg = merge_fills(kept_q, kept_p, fq2, fp2)
         if o2.get("status") in TERMINAL_OK:
-            return {"status": "FILLED", "filled_qty": float(tq), "avg_price": float(avg),
+            return {"status": "FILLED" if _filled(o2)[0] > 0 else "UNKNOWN", "filled_qty": float(tq), "avg_price": float(avg),
                     "method": "지정가→호가정정", "log": log}
         c = client.cancel_order(oid)
         log.append(f"추가 2분 미체결 → 자동 취소 (cancelOrderId={c.get('orderId')})")
-        return {"status": "PARTIAL_CANCELED" if tq > 0 else "CANCELED",
+        last = client.get_order(oid)
+        tq, avg = merge_fills(kept_q, kept_p, *_filled(last))     # 취소 직전 체결 반영
+        if tq >= Decimal(str(qty)):
+            return {"status": "FILLED", "filled_qty": float(tq), "avg_price": float(avg),
+                    "method": "지정가→호가정정", "log": log}
+        return {"status": "UNKNOWN" if last.get("status") not in CLOSED - TERMINAL_OK else "PARTIAL_CANCELED" if tq > 0 else "CANCELED",
                 "filled_qty": float(tq), "avg_price": float(avg), "method": "지정가→정정→취소", "log": log}
 
     c = client.cancel_order(oid)
-    log.append(f"호가 조회 불가 → 자동 취소 ({c.get('orderId')})")
-    return {"status": "PARTIAL_CANCELED" if fq > 0 else "CANCELED", "filled_qty": float(fq),
+    log.append(f"정정 불가 → 자동 취소 ({c.get('orderId')})")
+    last = client.get_order(oid)
+    fq, fp = _filled(last)     # 취소 직전 체결 반영
+    if fq >= Decimal(str(qty)):
+        return {"status": "FILLED", "filled_qty": float(fq), "avg_price": float(fp), "method": "지정가", "log": log}
+    return {"status": "UNKNOWN" if last.get("status") not in CLOSED - TERMINAL_OK else "PARTIAL_CANCELED" if fq > 0 else "CANCELED", "filled_qty": float(fq),
             "avg_price": float(fp), "method": "지정가→취소", "log": log}
 
 
@@ -119,13 +195,27 @@ def sync_live_state(client, state: dict, capital_cap: float | None = None) -> di
         if q <= 0 or t not in known:
             continue
         positions[t] = {"qty": q, "avg_price": float(h["avg_price"])}
-        for k in ("stop_loss", "stop_sell_submitted", "target", "mode", "opened", *trade_journal.META_KEYS):
+        for k in ("stop_loss", "stop_sell_submitted", "stop_sell_date", "stop_sell_oid", "stop_sell_tries", "target", "mode", "opened", *trade_journal.META_KEYS):
             if t in old and old[t].get(k) is not None:
                 positions[t][k] = old[t][k]
+        pending = (state.get("pending_stops") or {}).get(t)
+        if pending:
+            if not positions[t].get("stop_loss"):    # 갭 하락이면 바로 손절 감시에 걸린다
+                positions[t]["stop_loss"] = float(pending)  # 결과를 모르는 매수가 나중에 체결된 경우
+            state["pending_stops"].pop(t)
+        if positions[t].get("stop_sell_submitted"):
+            today = datetime.now(NY).date().isoformat()
+            if positions[t].setdefault("stop_sell_date", today) != today:     # 당일(DAY) 주문은 만료: 다시 감시
+                del positions[t]["stop_sell_submitted"], positions[t]["stop_sell_date"]
         if float(h["last_price"]) > 0:
             last_prices[t] = float(h["last_price"])
+            state.setdefault("last_prices_at", {})[t] = datetime.now(NY).date().isoformat()
     state["positions"] = positions
     state["last_prices"] = last_prices
+    ny_today = datetime.now(NY).date().isoformat()
+    for t in list(state.get("pending_stops") or {}):     # DAY 주문은 만료: 지난 날짜의 미체결 손절가가 새 매수에 붙지 않게
+        if t not in positions and state.setdefault("pending_stop_dates", {}).setdefault(t, ny_today) < ny_today:
+            del state["pending_stops"][t], state["pending_stop_dates"][t]
     pos_value = sum(p["qty"] * float(last_prices.get(t, p["avg_price"])) for t, p in positions.items())
     state["cash_usd"] = apply_capital_cap(cash, pos_value, capital_cap) if capital_cap and capital_cap > 0 else cash
     if not state.get("live_initialized"):
@@ -135,15 +225,17 @@ def sync_live_state(client, state: dict, capital_cap: float | None = None) -> di
     return state
 
 
-def paper_fill(state: dict, order: dict, mode: str | None = None) -> dict:
-    """가상 체결: 지정가 그대로 전량 체결."""
+def paper_fill(state: dict, order: dict, mode: str | None = None, check_cash: bool = True) -> dict:
+    """가상 체결: 지정가 그대로 전량 체결. check_cash=False 는 이미 체결된 실전 주문을 장부에 옮길 때."""
     t, side = order["ticker"], order["side"].upper()
     qty, px = float(order["qty"]), float(order["limit_price"])
+    if not (math.isfinite(qty) and math.isfinite(px) and qty > 0 and px > 0):
+        return {"status": "REJECTED", "filled_qty": 0, "avg_price": 0, "method": "모의투자", "log": ["수량/가격 오류"]}
     fee = fees.fee(side, qty, px) if is_paper() else 0.0      # 실전 현금은 계좌 동기화가 맞춘다
     realized = None
     if side == "BUY":
         cost = qty * px
-        if cost + fee > state["cash_usd"] + 1e-9:
+        if check_cash and cost + fee > state["cash_usd"] + 1e-9:
             return {"status": "REJECTED", "filled_qty": 0, "avg_price": 0, "method": "모의투자", "log": ["현금 부족"]}
         state["cash_usd"] -= cost + fee
         cur = state["positions"].get(t)
@@ -180,6 +272,7 @@ def paper_fill(state: dict, order: dict, mode: str | None = None) -> dict:
         if cur["qty"] <= 1e-9:
             del state["positions"][t]
     state["last_prices"][t] = px
+    state.setdefault("last_prices_at", {})[t] = datetime.now(NY).date().isoformat()
     extra = {"avg_cost": avg_cost, "realized_pnl": realized} if side == "SELL" else {}
     extra["fee"] = fee
     return {**extra, "status": "FILLED", "filled_qty": qty, "avg_price": px, "method": "모의투자(가상체결)", "log": ["가상 체결"]}
@@ -188,11 +281,24 @@ def paper_fill(state: dict, order: dict, mode: str | None = None) -> dict:
 LIMIT_TOLERANCE = 0.002
 
 
+def price_violations(orders: list[dict]) -> list[str]:
+    """지정가 없는 주문은 비중·CVaR·주문금액 검사가 0 으로 계산되므로 집행하지 않는다."""
+    bad = []
+    for o in orders:
+        try:
+            px = float(o.get("limit_price"))
+        except (TypeError, ValueError):
+            px = 0.0
+        if not (math.isfinite(px) and px > 0):
+            bad.append(f"{o.get('ticker')}: 지정가 없음/오류")
+    return bad
+
+
 def realistic(order: dict, prices: dict) -> tuple[dict, str | None]:
     """모의 체결을 현재가에 맞춘다: 시장에서 벗어난 지정가는 미체결, 체결가는 지정가보다 유리해질 수 없는 쪽으로."""
     px = float(prices.get(order["ticker"]) or 0)
     limit, side = float(order.get("limit_price") or 0), order["side"].upper()
-    if px <= 0 or limit <= 0:
+    if not math.isfinite(px) or px <= 0 or limit <= 0:
         return order, None
     if side == "BUY":
         if limit < px * (1 - LIMIT_TOLERANCE):
@@ -208,7 +314,7 @@ def record_trade(state: dict, order: dict, result: dict, mode: str | None = None
     qty, px = float(result["filled_qty"] or 0), float(result["avg_price"] or 0)
     cost = result.get("avg_cost")
     trade_journal.record({
-        "ticker": order["ticker"], "side": side, "status": "체결" if qty > 0 else "거부",
+        "ticker": order["ticker"], "side": side, "status": "확인필요" if result.get("status") == "UNKNOWN" else "체결" if qty > 0 else "거부",
         "qty": qty if qty > 0 else order.get("qty"), "price": px if qty > 0 else order.get("limit_price"),
         "amount": round(qty * px, 2), "fee": result.get("fee"),
         "realized_pnl": (round(result["realized_pnl"], 2) if result.get("realized_pnl") is not None
@@ -254,12 +360,45 @@ def broker_violations(orders: list) -> list[str]:
     return out
 
 
+def _record_vetoes(orders: list, violations: list, mode: str) -> None:
+    for o in orders or []:
+        if isinstance(o, dict):
+            trade_journal.record({"ticker": o.get("ticker") or o.get("symbol"), "side": str(o.get("side", "")).upper(),
+                                  "status": "VETO", "qty": o.get("qty"), "price": o.get("limit_price"), "mode": mode,
+                                  "reason": "; ".join(violations)})
+
+
+def red_team_violations(orders: list[dict], data: Path | None = None) -> list[str]:
+    """레드팀이 거부한 종목의 매수는 제안서가 무엇이든 막는다. 판정 파일이 깨졌으면 신규 매수 차단.
+
+    요약(anip_brief.json)은 라운드마다 덮어써지므로 pre 거부 캐시·버스 잠금도 함께 본다."""
+    buys = [str(o.get("ticker", "")).upper() for o in orders if str(o.get("side", "")).upper() == "BUY"]
+    if not buys:
+        return []
+    data = data or common.DATA
+    path = data / "anip_brief.json"
+    try:
+        import cognitive_round
+        import portfolio_constructor  # 선물 기호 → 대용 ETF 대응
+        vetoed = {t for t in buys if cognitive_round._round_lock(data / "anip_pre.json", t)}
+        if path.exists():
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            ts = datetime.strptime(str(doc["ts"])[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - ts <= trade_journal.BRIEF_MAX_AGE:
+                vetoed |= {portfolio_constructor._proxy(str(s).upper())[0] for s, r in doc["symbols"].items()
+                           if r.get("red_team") == "veto"}
+    except Exception:  # noqa: BLE001  판정 불가는 차단
+        return ["레드팀 판정 파일 손상: 신규 매수 금지"]
+    return [f"{t}: 레드팀 거부 종목은 살 수 없습니다" for t in buys if t in vetoed]
+
+
 def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
         state_path: Path | None = None, market: dict | None = None, now=None, mode: str | None = None) -> dict:
     load_env()
     # 주문 입구: CME 선물 등 토스 미지원 자산은 가상 체결·실전 전송·장부 동기화 전에 거부한다
     unsupported = broker_violations(proposal.get("orders", []))
     if unsupported:
+        _record_vetoes(proposal.get("orders", []), unsupported, modes.MODE)
         return {"executed": False, "results": [],
                 "verdict": {"verdict": "VETO", "violations": unsupported, "mdd": 0.0, "guard": "broker"}}
     market = market or load_market_meta()
@@ -294,27 +433,38 @@ def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
         ok, why = market_open(client, now)
         if not ok:
             guard.insert(0, f"장 운영시간 아님: {why}")
+        if market.get("data_source") == "SYNTHETIC" and any(str(o.get("side", "")).upper() == "BUY" for o in proposal.get("orders", [])):
+            guard.append("시세가 합성(SYNTHETIC) 자료입니다: 실전 신규 매수 차단")
+        stale = market_staleness(market, now)
+        if stale and any(str(o.get("side", "")).upper() == "BUY" for o in proposal.get("orders", [])):
+            guard.append(stale)
+        day = f"{datetime.now(NY):%Y%m%d}-"      # 앞선 실행의 결과 미확인 주문은 토스에 걸려 있을 수 있다
+        if (any(k.startswith(day) and v.get("unknown") for k, v in (state.get("sent_orders") or {}).items())
+                and any(str(o.get("side", "")).upper() == "BUY" for o in proposal.get("orders", []))):
+            guard.append("오늘 결과 미확인 주문이 있습니다: 토스에서 확인하기 전 신규 매수 금지")
         if guard:
+            _record_vetoes(proposal.get("orders", []), guard, mode)
             return {"executed": False, "results": [],
                     "verdict": {"verdict": "VETO", "violations": guard, "mdd": 0.0, "guard": "live"}}
 
-    verdict = validate_orders(proposal, state, market, mode=mode)
+    verdict = validate_orders(proposal, state, market, today=(now.astimezone(NY) if now.tzinfo else now).date() if now else None, mode=mode)
     blocked = session.guard(proposal.get("orders", []), state) if state_path is None else []
+    blocked += price_violations(proposal.get("orders", []))
     if state_path is None:
         blocked += loss_guard.violations(proposal.get("orders", []), state, mode)
         if modes.get_pod() == "micro":
             blocked += loss_guard.day_trade_violations(proposal.get("orders", []), state)
         blocked += engine.violations(proposal.get("orders", []), mode)
+        blocked += red_team_violations(proposal.get("orders", []))
+        if session.halted_today() and any(str(o.get("side", "")).upper() == "BUY" for o in proposal.get("orders", [])):
+            blocked.append("오늘 손실 차단기가 작동했습니다: 당일 신규 매수 금지")
     if blocked:
         verdict = {**verdict, "verdict": "VETO", "violations": [*verdict["violations"], *blocked]}
     if verdict["verdict"] != "APPROVED":
-        for o in proposal.get("orders", []):
-            trade_journal.record({"ticker": o.get("ticker"), "side": str(o.get("side", "")).upper(), "status": "VETO",
-                                  "qty": o.get("qty"), "price": o.get("limit_price"), "mode": mode,
-                                  "reason": "; ".join(verdict["violations"])})
+        _record_vetoes(proposal.get("orders", []), verdict["violations"], mode)
         return {"executed": False, "verdict": verdict, "results": []}
 
-    results = []
+    results, unknown = [], False
     # 매도 → 매수 순서로 현금 확보
     for o in sorted(proposal["orders"], key=lambda x: 0 if x["side"].upper() == "SELL" else 1):
         sent = o                  # 주문 ID 는 원래 주문으로 만든다(부가 정보가 중복 방지를 바꾸지 않게)
@@ -323,22 +473,52 @@ def run(proposal: dict, live: bool = False, client=None, sleep=time.sleep,
             held = state["positions"].get(o.get("ticker")) or {}
             meta.update({k: held[k] for k in ("pod", "model_family") if held.get(k) and not o.get(k)})
         o = {**o, **meta}
+        if unknown and o["side"].upper() == "BUY":     # 결과를 모르는 주문이 있으면 매수는 더 보내지 않는다
+            continue
         if use_live:
-            res = execute_with_reconciliation(client, o, sleep=sleep, client_order_id=make_client_order_id(sent))
+            # 같은 날 같은 주문: 체결 없이 닫힌 것만 새 키로 다시 보낸다. 체결·미확정은 다시 보내면 장부가 이중으로 잡힌다
+            base = make_client_order_id(sent)
+            tried = {k: v for k, v in (state.get("sent_orders") or {}).items() if k[:8] == base[:8]}
+            prev = tried.get(base)
+            if prev and not prev["empty"]:
+                res = {"status": "REJECTED", "filled_qty": 0.0, "avg_price": 0.0, "method": "중복 차단",
+                       "log": ["오늘 같은 주문이 이미 체결됐거나 결과 미확정: 다시 보내지 않는다"]}
+                results.append({"ticker": o["ticker"], "side": o["side"], **res})
+                continue
+            n = prev["n"] + 1 if prev else 1
+            coid = base if n == 1 else f"{base}-{n}"
+            # 전송 전에 주문 수와 손절가를 남긴다: 전송·확인이 실패하거나 프로세스가 죽어도 한도와 손절이 유지된다
             state["live_orders_today"] = int(state.get("live_orders_today", 0)) + 1
+            if o["side"].upper() == "BUY" and o.get("stop_loss"):
+                state.setdefault("pending_stops", {})[o["ticker"]] = float(o["stop_loss"])
+                state.setdefault("pending_stop_dates", {})[o["ticker"]] = datetime.now(NY).date().isoformat()
+            state["sent_orders"] = {**tried, base: {"n": n, "empty": False, "unknown": True}}  # 전송 중 죽어도 미확인
+            save_state(state, state_path)
+            res = execute_with_reconciliation(client, o, sleep=sleep, client_order_id=coid)
+            state["sent_orders"][base]["empty"] = res["status"] in ("CANCELED", "REJECTED") and not res["filled_qty"] > 0
             # 실전 체결분을 장부(상태 파일)에도 반영해 리포트/리스크 계산에 쓴다
             if res["filled_qty"] > 0:
-                booked = paper_fill(state, {**o, "qty": res["filled_qty"], "limit_price": res["avg_price"]}, mode)
+                booked = paper_fill(state, {**o, "qty": res["filled_qty"], "limit_price": res["avg_price"]}, mode, check_cash=False)
                 if booked.get("avg_cost"):
                     res = {**res, "avg_cost": booked["avg_cost"]}
+                if booked.get("status") == "REJECTED":      # 장부가 증권사와 어긋남: 다음 주문을 멈춘다
+                    res = {**res, "status": "UNKNOWN", "log": [*res["log"], "장부 반영 실패: 다음 동기화에서 맞춘다", *booked.get("log", [])]}
+            state["sent_orders"][base]["unknown"] = res["status"] == "UNKNOWN"
         else:
             o, miss = realistic(o, market.get("prices", {}))
             res = {"status": "REJECTED", "filled_qty": 0, "avg_price": 0, "method": "모의투자", "log": [miss]} if miss else paper_fill(state, o, mode)
+        if use_live and res["status"] != "UNKNOWN":
+            (state.get("pending_stops") or {}).pop(o["ticker"], None)
         record_trade(state, o, res, mode)
         results.append({"ticker": o["ticker"], "side": o["side"], **res})
         save_state(state, state_path)  # 주문마다 저장: 중간에 죽어도 장부가 남는다
+        unknown = unknown or res["status"] == "UNKNOWN"    # 매도(위험 축소)는 계속 보낸다
     for t, p in market.get("prices", {}).items():
-        state["last_prices"][t] = p
+        if math.isfinite(float(p)) and float(p) > 0:
+            state["last_prices"][t] = p
+            asof = market.get("price_asof") or market.get("date")     # 오늘이 아니라 자료의 날짜
+            if asof:
+                state.setdefault("last_prices_at", {})[t] = str(asof)[:10]
     save_state(state, state_path)
     return {"executed": True, "verdict": verdict, "results": results, "mode": "LIVE" if use_live else "PAPER", "invest_mode": mode}
 
@@ -362,7 +542,7 @@ def live_result_notice(out: dict) -> str:
     for r in out["results"]:
         filled = r["filled_qty"] > 0
         price = f" @ {money(r['avg_price'])}" if filled and r.get("avg_price") else ""
-        items.append(f"{status_tag('체결' if filled else '거부')} {r['side']} {r['ticker']} {r['filled_qty']:g}주{price} ({r['status']})")
+        items.append(f"{status_tag('주의' if r['status'] == 'UNKNOWN' else '체결' if filled else '거부')} {r['side']} {r['ticker']} {r['filled_qty']:g}주{price} ({r['status']})")
     return _live_message("실전 주문 체결 통지", "주인님, 실전 주문 처리 결과를 보고드립니다.",
                          section("집행 내역", *(items or ["처리한 주문 없음"])),
                          section("다음 조치", "/status 로 잔고를 확인해 주시기 바랍니다"))
@@ -388,10 +568,19 @@ def main(argv=None) -> int:
                     help="사용자가 오늘 arm_live.py 로 무장했고 .env 에 LIVE_AUTONOMOUS=True 일 때만 LIVE 입력 없이 집행")
     a = ap.parse_args(argv)
     load_env()
-    proposal = json.loads(Path(a.proposal).read_text(encoding="utf-8"))
+    mtime, raw = Path(a.proposal).stat(), Path(a.proposal).read_bytes()     # 한 번만 읽는다: 집행 내용과 표시가 같아야 한다
+    proposal = json.loads(raw.decode("utf-8"))
     if a.auto and not a.live:
         print("--auto 는 --live 와 함께만 사용합니다.")
         return 4
+    # 11 이 새로 쓰지 못한 지난 제안서를 다시 집행하지 않는다(매수만 차단, 매도는 위험 축소라 통과)
+    age = time.time() - mtime.st_mtime
+    if age > PROPOSAL_MAX_AGE_SEC and any(str(o.get("side", "")).upper() == "BUY" for o in proposal.get("orders", [])):
+        sells = [o for o in proposal["orders"] if str(o.get("side", "")).upper() == "SELL"]
+        print(f"제안서가 {age / 3600:.0f}시간 전 파일이라 매수는 집행하지 않습니다. 새 라운드에서 다시 작성해야 합니다.")
+        if not sells:
+            return 3
+        proposal = {**proposal, "orders": sells}
     if a.live and a.auto:
         ok, why = live_autonomy_status(modes.get_mode())
         if not ok:
@@ -400,14 +589,34 @@ def main(argv=None) -> int:
     elif a.live and not _confirm_live(proposal):
         print("취소했습니다.")
         return 4
+    # 모의에는 멱등 키가 없다: 다시 쓰지 않은 같은 제안서 파일은 한 번만 체결한다(실전은 주문 키로 차단)
+    mark_path = DATA / "executed_proposal.json"
+    mark = f"{hashlib.sha256(raw).hexdigest()}:{mtime.st_mtime_ns}"
     try:
         with common.ledger_lock():
+            try:
+                done = json.loads(mark_path.read_text(encoding="utf-8")) if not a.live and mark_path.exists() else []
+            except ValueError:
+                done = None
+            if not isinstance(done, list):     # 체결 표시가 깨지면 매수는 막고 매도(위험 축소)만 통과, 파일은 그대로 둔다
+                print(f"{mark_path.name} 을 읽을 수 없어 매수는 집행하지 않습니다. 파일을 확인해 주시기 바랍니다.")
+                sells = [o for o in proposal.get("orders", []) if str(o.get("side", "")).upper() == "SELL"]
+                if not sells:
+                    return 3
+                proposal, done = {**proposal, "orders": sells}, None
+            if done is not None and mark in done:
+                print("이미 체결한 제안서라 다시 집행하지 않습니다. 새 라운드에서 다시 작성해야 합니다.")
+                return 3
+            if not a.live and done is not None:      # 먼저 남긴다: 집행 중 죽어도 이미 체결한 주문이 다시 나가지 않는다
+                common.save_json(mark_path, (done + [mark])[-50:])
             out = run(proposal, live=a.live)
+            if not a.live and done is not None and not any(r.get("filled_qty") for r in out.get("results", [])):
+                common.save_json(mark_path, done)
     except Exception as e:
         if a.live:
             notify(live_error_notice(e))
         raise
-    (DATA / "executions.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    common.save_json(DATA / "executions.json", out)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     if a.live:
         notify(live_result_notice(out))
