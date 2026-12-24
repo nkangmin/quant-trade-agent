@@ -70,3 +70,9 @@ def test_performance_shows_streak_and_honest_backtest(tmp_path):
     assert any(r["before"] == -0.13 for r in rows) and insights.backtest_summary(tmp_path / "none.json") is None
     d = insights.performance({"cash_usd": 100, "positions": {}}, [sell("A", -1), sell("B", -1), sell("C", 4)])
     assert d["worst_streak"] == 2 and d["expectancy"] == 0.67
+
+
+def test_paper_fill_never_better_than_market():
+    for side, limit in (("BUY", 99.9), ("BUY", 100.0), ("SELL", 100.1), ("SELL", 100.0)):
+        got = execute_order.realistic({"ticker": "X", "side": side, "limit_price": limit}, {"X": 100.0})[0]["limit_price"]
+        assert got == execute_order.fees.slipped(side, 100.0)

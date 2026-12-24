@@ -1,0 +1,20 @@
+{
+ "hypothesis": "H0043",
+ "title": "미국채 입찰 주기 양보 (auction-cycle concession, Lou-Yan-Zhang 2013)",
+ "registered_before_run": "2026-12-24",
+ "data_seen_before_registration": "이 가설용 수익률은 계산·열람하지 않음. 시세 파일의 첫/마지막 행과 범위만 확인. 같은 TLT 2016-2026 구간은 H0041·H0042 에서 다른 목적으로 이미 쓰였다(부분 오염).",
+ "counterparty": "프라이머리 딜러 등 위험 감수 능력이 제한된 중개인은 예정된 국채 입찰 물량을 떠안는 대가로 가격 양보를 요구한다. 입찰 전 가격이 눌리고, 입찰 뒤 물량이 최종 투자자에게 넘어가며 회복한다. 우리는 입찰 직후 그 위험을 넘겨받아 회복을 얻는 쪽이다. 비용을 내는 쪽은 일정에 맞춰 발행해야 하는 재무부(납세자)다.",
+ "universe": {"auctions": "명목 고정금리 10년·30년물(original_security_term 10-Year/30-Year, 재발행 포함, TIPS·FRN 제외). 출처 fiscaldata.treasury.gov auctions_query.", "instrument": "TLT 하나 (10Y·30Y -> TLT). 다른 규칙은 시험하지 않는다."},
+ "event_definition": "달력의 한 달 = 사건 1개. A = 그 달 첫 대상 입찰일, B = 마지막 대상 입찰일. 사후 창 = B 종가 뒤 5거래일 수익. 사전 창 = A 종가에서 끝나는 최대 5거래일 수익이되, A 의 공고일 종가보다 앞에서 시작하지 않는다. 가격 색인에 입찰일이 없거나 사후 창이 표본을 넘거나 사전 창이 0일이면 사건 전체를 버린다.",
+ "causality": "공고일(announcemt_date)부터만 입찰일을 쓴다. 전략 진입은 B 종가(입찰 결과 공개 뒤). 사전 창은 A 공고일 종가 이후 수익만. rf 는 available_at < 당일 DTB3.",
+ "primary": {"name": "TLT_post5", "strategy": "B 종가에 자본 100% TLT 매수, 5거래일 뒤 종가 매도. 그 밖에는 현금(DTB3 일할). 주문 없음.", "statistic": "사건별 spread = (사후 창 rf 초과수익 합) - (사전 창 rf 초과수익 합), 비용 전. 평균과 HAC(1) t. 창 길이가 5 미만인 사전 창은 그대로 합(연율화·보정 없음)."},
+ "sample": "주 표본(사후발표 표본외, 2013+): 보유한 TLT 조정종가 전부 2016-12-27..2026-12-23. 2013-01..2016-12 는 ETF 자료가 없어 빠진다.",
+ "costs": "scripts/fees.py 기본값(편도 수수료 0.1% + 미끄러짐 0.05%, 매도 SEC). 2배 비용 스트레스.",
+ "gates": {"primary_stat": "spread 평균 > 0 이고 HAC t >= 2.0", "dsr_raw": ">=0.95 (n_trials = 기존 장부 tried + 1)", "spa_p": "<=0.05", "net_2x_cost_excess_sharpe": ">0", "last20pct_excess_sharpe": ">0", "crisis_worst_window_return": ">=-0.03", "pbo": "해당 없음(설정 1개, 선택 과정 없음)"},
+ "crisis_windows": "research_month_end_extension.CRISES 와 같음",
+ "diagnostic_only": "FRED DGS10 10년 par 채권 근사(h0041_confirm.bond_returns)로 같은 spread 를 1980-01..2012-12 와 2013-01..끝에서 계산. 비용 없음, 판정 미사용.",
+ "verdict_rule": "모든 관문 통과여도 RESEARCH_ONLY(주문 연결 없음). 하나라도 미달이면 REJECTED.",
+ "prior_expectation": "월 1회 왕복 약 30bp 비용 대비 효과가 작고 2013년 이후 약해졌을 수 있어 REJECTED 가능성이 크다.",
+ "runs_allowed": 1,
+ "no_tuning": "결과를 본 뒤 창·만기·종목·비용·관문을 바꾸지 않는다."
+}

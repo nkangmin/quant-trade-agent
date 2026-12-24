@@ -35,7 +35,9 @@ def baseline(bars, target, bps):
         cost[i] = turn * bps / 1e4
     # 시가 비용 전 자본 E: E[t+1] = E[t] * (1 - cost[t] + held[t] * (o[t+1]/o[t] - 1))
     open_eq = np.cumprod(np.concatenate(([1.0], 1 - cost[:-1] + held[:-1] * (gap[1:] - 1))))
-    return open_eq * (1 - cost + held * (c / o - 1))
+    eq = open_eq * (1 - cost + held * (c / o - 1))
+    eq[-1] -= open_eq[-1] * held[-1] * c[-1] / o[-1] * bps / 1e4  # 잔여 보유분 청산 비용
+    return eq
 
 
 @pytest.mark.parametrize("bps", [0.0, 15.0])
@@ -68,11 +70,24 @@ def test_intraday_stop_fills_at_stop_and_rearms_after_flat():
 @pytest.mark.parametrize("t", [1, 2, 57, 200])
 def test_causality(t):
     bars, w = random_bars()
-    full = eb.run(bars, w, stop_pct=0.05)["equity"]
-    np.testing.assert_array_equal(eb.run(bars.iloc[:t], w[:t], stop_pct=0.05)["equity"], full.iloc[:t])
+    full = eb.run(bars, w, stop_pct=0.05)
+    cut = eb.run(bars.iloc[:t], w[:t], stop_pct=0.05)["equity"]
+    np.testing.assert_array_equal(cut.iloc[:-1], full["equity"].iloc[:t - 1])
+    # 잘린 구간의 마지막 값만 잔여 보유분 청산 비용만큼 작다
+    exit_factor = 1 - full["weights"].iloc[t - 1] * eb.HARSH_ONE_WAY_BPS / 1e4
+    np.testing.assert_allclose(cut.iloc[-1], full["equity"].iloc[t - 1] * exit_factor, rtol=1e-12)
 
 
 @pytest.mark.parametrize("bad", [[2, 0], [-1, 0], [np.nan, 0], [1]])
 def test_rejects_bad_target(bad):
     with pytest.raises(ValueError):
         eb.run(make([[1, 1, 1, 1]] * 2), bad)
+
+
+def test_open_position_at_end_pays_exit_cost():
+    bars = make([[100, 100, 100, 100], [100, 110, 100, 110]])
+    r = eb.run(bars, [1, 1], one_way_bps=10)
+    qty = 1 / 100.1
+    np.testing.assert_allclose(r["equity"], [1.0, qty * 110 * 0.999], rtol=1e-12)
+    np.testing.assert_allclose(r["returns"].iloc[-1], qty * 110 * 0.999 - 1, rtol=1e-12)
+    assert len(r["trades"]) == 1

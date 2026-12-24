@@ -31,7 +31,7 @@ def test_fractional_weights_never_borrow(seed):
         shares += t["qty"]
         assert cash >= -1e-9 and shares >= -1e-9
     assert res["weights"].between(-1e-9, 1 + 1e-9).all()
-    assert res["equity"].iloc[-1] == pytest.approx(cash + shares * close[-1], rel=1e-9)
+    assert res["equity"].iloc[-1] == pytest.approx(cash + shares * close[-1] * (1 - bps / 1e4), rel=1e-9)
 
 
 @pytest.mark.parametrize("seed", range(40))

@@ -6,7 +6,7 @@
 - t 봉 장중: low <= 손절가면 손절가에 전량 청산.
 - 손절가 = 진입(무포지션 -> 보유) 체결 시가 * (1 - stop_pct). 청산될 때까지 고정.
 - 손절 후에는 목표가 0 이 되기 전까지 재진입하지 않는다.
-- 비용: 체결 금액 * one_way_bps (편도). 현금 이자 0. 갭 외의 슬리피지·시장충격은 없다.
+- 비용: 체결 금액 * one_way_bps (편도). 현금 이자 0. 마지막 봉의 잔여 보유분은 종가 청산 비용을 자본에서 뺀다. 갭 외의 슬리피지·시장충격은 없다.
 """
 from __future__ import annotations
 
@@ -77,6 +77,8 @@ def run(bars: pd.DataFrame, target, stop_pct: float | None = None,
         equity[i] = cash + shares * c
         weights[i] = shares * c / equity[i]
 
+    if shares > 0:  # 끝까지 든 물량도 청산 비용을 낸다(종가 평가, trades·weights 는 그대로)
+        equity[-1] -= shares * px[-1, 3] * rate
     eq = pd.Series(equity, index=bars.index)
     rets = pd.Series(equity / np.concatenate(([1.0], equity[:-1])) - 1.0, index=bars.index)
     return {"equity": eq, "returns": rets, "weights": pd.Series(weights, index=bars.index), "trades": trades}

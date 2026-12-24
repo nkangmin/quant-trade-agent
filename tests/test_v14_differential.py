@@ -76,6 +76,7 @@ def _closed_form(bars, want, stop_pct, r):
         if shares and low <= stop:
             cash, shares, locked = shares * stop * (1 - r), 0.0, True
         equity.append(cash + shares * c)
+    equity[-1] -= shares * bars[-1][3] * r  # 잔여 보유분 청산 비용
     return equity, gaps
 
 

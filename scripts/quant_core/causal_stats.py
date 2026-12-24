@@ -120,6 +120,12 @@ def _ridge_predict(X_tr, t_tr, X_te, lam):
     return t_tr.mean() + Zt @ beta
 
 
+def _past_center(x, horizon):
+    """x[i] 에서 x[:i-horizon+1] (그 시점에 결과가 확정된 과거) 평균을 뺀다. 과거가 없으면 그대로 둔다."""
+    n = np.maximum(np.arange(x.size) - horizon + 1, 0)
+    return x - np.r_[0.0, np.cumsum(x)][n] / np.maximum(n, 1)
+
+
 def dml_partial_linear(y, d, X, n_folds: int = 5, gap: int = 5, lam: float = 1.0,
                        hac_lags: int | None = None, lags: int = 1,
                        label_horizon: int = 1) -> dict:
@@ -129,7 +135,8 @@ def dml_partial_linear(y, d, X, n_folds: int = 5, gap: int = 5, lam: float = 1.0
     (첫 블록은 학습 전용). 표준오차는 Neyman 직교 점수의 Newey-West(기본 lags=gap).
     y 의 라벨 기간이 겹치면 gap 을 그 길이 이상으로 잡고 label_horizon 에 그 길이를 준다.
 
-    y, d 의 시차 lags 개를 통제에 넣고 검정 폴드마다 잔차 평균을 뺀다(지속 계열의 허위 회귀 방지).
+    y, d 의 시차 lags 개를 통제에 넣는다(지속 계열의 허위 회귀 방지). 'u', 'v' 는 결과·처치의 표본외 잔차이며
+    폴드 안에서 앞선 잔차 평균으로 중심화해 미래 행을 쓰지 않는다.
     'p' 는 처치 잔차 순환이동 대조의 양측 p값이며 유의성 판정은 se/ci95 가 아니라 p 로 한다.
     한계: 지속 계열에서 ci95 는 좁게 나온다. 이동 폭 제외(20) 때문에 n 이 작으면 p 하한이 커진다(보수적).
     """
@@ -160,8 +167,9 @@ def dml_partial_linear(y, d, X, n_folds: int = 5, gap: int = 5, lam: float = 1.0
         tr, te = slice(0, a - gap), slice(a, b)
         eu = y[te] - _ridge_predict(X[tr], y[tr], X[te], lam)
         ev = d[te] - _ridge_predict(X[tr], d[tr], X[te], lam)
-        u.append(eu - eu.mean())
-        v.append(ev - ev.mean())
+        # 폴드 전체 평균은 미래를 쓰고, 절편이 있는 학습 잔차 평균은 항상 0 이라 폴드 안 과거 평균을 뺀다.
+        u.append(_past_center(eu, label_horizon))
+        v.append(_past_center(ev, 1))
     u, v = np.concatenate(u), np.concatenate(v)
     J = float(v @ v) / v.size
     if J <= 1e-12 * max(float(np.var(d)), 1e-300):
@@ -176,7 +184,7 @@ def dml_partial_linear(y, d, X, n_folds: int = 5, gap: int = 5, lam: float = 1.0
     se = math.sqrt(max(S, 0.0) / psi.size) / J
     p = _shift_p(abs(float(v @ u)), [abs(float(np.roll(v, k) @ u)) for k in _shifts(v.size, 20)])
     return {"theta": theta, "se": se, "ci95": (theta - 1.96 * se, theta + 1.96 * se),
-            "p": p, "n": int(v.size)}
+            "p": p, "n": int(v.size), "u": u, "v": v}
 
 
 # ---------- Stochastic volatility particle filter ----------

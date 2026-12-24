@@ -117,3 +117,27 @@ def test_dml_overlapping_label_rejects_y_lags():
     for bad in ({"gap": 2}, {"hac_lags": 1}):
         with pytest.raises(ValueError, match="label_horizon"):
             cs.dml_partial_linear(y, d, X, label_horizon=5, lags=0, **bad)
+
+
+def test_dml_residuals_ignore_later_rows_of_fold():
+    rng = np.random.default_rng(3)
+    y, d, X = rng.standard_normal(600), rng.standard_normal(600), rng.standard_normal((600, 2))
+    base = cs.dml_partial_linear(y, d, X)
+    y2, d2, X2 = y.copy(), d.copy(), X.copy()
+    y2[560:] += 50
+    d2[560:] -= 30
+    X2[560:] *= 4
+    changed = cs.dml_partial_linear(y2, d2, X2)
+    k = base["u"].size - (600 - 560)  # u, v 는 첫 학습 블록 뒤부터
+    for key in ("u", "v"):
+        np.testing.assert_array_equal(base[key][:k], changed[key][:k])
+
+
+def test_past_center_ignores_future_rows():
+    from quant_core.causal_stats import _past_center
+    import numpy as np
+    x = np.arange(50.0) ** 1.5
+    y = x.copy()
+    y[30:] += 1e3
+    for h in (1, 3):
+        assert np.array_equal(_past_center(x, h)[:30], _past_center(y, h)[:30])

@@ -295,7 +295,7 @@ def price_violations(orders: list[dict]) -> list[str]:
 
 
 def realistic(order: dict, prices: dict) -> tuple[dict, str | None]:
-    """모의 체결을 현재가에 맞춘다: 시장에서 벗어난 지정가는 미체결, 체결가는 지정가보다 유리해질 수 없는 쪽으로."""
+    """모의 체결을 현재가에 맞춘다: 시장에서 벗어난 지정가는 미체결, 허용폭 안이면 미끄러짐을 반영한 현재가에 체결한다."""
     px = float(prices.get(order["ticker"]) or 0)
     limit, side = float(order.get("limit_price") or 0), order["side"].upper()
     if not math.isfinite(px) or px <= 0 or limit <= 0:
@@ -303,10 +303,10 @@ def realistic(order: dict, prices: dict) -> tuple[dict, str | None]:
     if side == "BUY":
         if limit < px * (1 - LIMIT_TOLERANCE):
             return order, f"지정가 ${limit:,.2f} 가 현재가 ${px:,.2f} 보다 낮아 미체결"
-        return {**order, "limit_price": min(limit, fees.slipped("BUY", px))}, None
+        return {**order, "limit_price": fees.slipped("BUY", px)}, None
     if limit > px * (1 + LIMIT_TOLERANCE):
         return order, f"지정가 ${limit:,.2f} 가 현재가 ${px:,.2f} 보다 높아 미체결"
-    return {**order, "limit_price": max(limit, fees.slipped("SELL", px))}, None
+    return {**order, "limit_price": fees.slipped("SELL", px)}, None
 
 
 def record_trade(state: dict, order: dict, result: dict, mode: str | None = None) -> None:
