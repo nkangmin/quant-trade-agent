@@ -247,3 +247,8 @@ OPEN_RISKS/NEXT:
 - 12-24 V17: 결측 구간 인과 수정(들고 건넘), 결측일 rf·표본 끝 비용, 네팅을 체결량 기준으로(380→63bp/년), order_fsm 거부 뒤 접수·체결은 UNKNOWN. 펀딩 캐리 0.68 REJECTED. 1956 통과+1 xfail, publish --check 통과, 채점 91.5. 리뷰 후 수정분 재리뷰 안 함, 미커밋.
 
 - 12-24 V17: H0042 월말 국채 듀레이션 REJECTED, 네팅 자본 드리프트 수정, execute_order 지정가 누락 VETO. 1961 통과+1 xfail, 점수 91.5.
+- 12-25 V17: 점수표 전체 91.5(S5 9/9), 외부 89.0 은 --fast 차이. alpha_combiner 재생성 → REJECTED 유지(순 Sharpe 0.137). 코드 변경 없음, 1971 통과+1 xfail.
+
+- 12-25 V17 점검: 코드 변경 없음. 전체 1971 통과·민감정보 검사 통과, 성적 91.5(S2 21.5/30). 새 가설 시행 안 함(새 자료 없음). rf_daily 시점 확인, 홈 화면 Mac·390px 확인.
+
+- 12-25 V17: MLOFI 실호가(BTCUSDT 4일) 진단 REJECTED(지연 1초 상위 10% 0.22bp < maker 왕복 4bp). 수집은 fetch_market_data.py --lob-sample. 전체 1974 통과+1 xfail(이후 테스트 1개 추가, 대상만 실행), 성적 91.5.

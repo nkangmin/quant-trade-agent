@@ -6,10 +6,14 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import ssl
 import sys
 from datetime import date, datetime
 from pathlib import Path
+from urllib.request import urlopen
 
+import certifi
 import numpy as np
 import pandas as pd
 
@@ -184,10 +188,38 @@ def build(data: dict, today: date | None = None) -> tuple[str, dict]:
     return md, meta
 
 
+def fetch_lob_sample(day: str, symbol: str = "BTCUSDT", hours: float = 6.0) -> Path:
+    """Tardis 공개 표본(매월 1일, 키 불필요)의 5단계 호가를 앞 hours 시간만 받는다. 연구용, 주문 없음."""
+    d = date.fromisoformat(day)
+    if d.day != 1 or not symbol.isalnum():
+        raise ValueError("표본은 매월 1일만 공개, 종목은 영문·숫자만")
+    url = f"https://datasets.tardis.dev/v1/binance-futures/book_snapshot_5/{d:%Y/%m/%d}/{symbol}.csv.gz"
+    out = DATA / "lake" / "tardis" / f"{symbol}_{d}.csv.gz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".part")
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    with urlopen(url, timeout=60, context=ctx) as r, gzip.open(r, "rt") as src, gzip.open(tmp, "wt") as dst:
+        dst.write(src.readline())
+        end = None
+        for line in src:
+            us = int(line.split(",", 3)[2])
+            end = end or us + int(hours * 3600e6)
+            if us >= end:
+                break
+            dst.write(line)
+    tmp.replace(out)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline", action="store_true", help="합성 데이터 사용(테스트용)")
+    ap.add_argument("--lob-sample", nargs="+", metavar="YYYY-MM-01", help="공개 호가 표본만 받기(연구용)")
     a = ap.parse_args(argv)
+    if a.lob_sample:
+        for day in a.lob_sample:
+            print(fetch_lob_sample(day))
+        return 0
     if a.offline:
         data = _synthetic()
     else:
