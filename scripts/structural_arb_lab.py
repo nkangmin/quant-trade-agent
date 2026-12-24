@@ -238,6 +238,36 @@ def verdict(gates: dict) -> str:
     return "RESEARCH_ONLY" if gates and all(v is True for v in gates.values()) else "REJECTED"
 
 
+def gate_stats(nets: dict, table: dict, rf: np.ndarray, dates: list[str], primary: str, prior: int) -> tuple[dict, dict, dict]:
+    """설정별 순수익·성과표에서 통계, 관문, 위기 구간을 만든다."""
+    matrix = np.column_stack([nets[n] - rf for n in nets])
+    ex = nets[primary] - rf
+    cut = int(len(ex) * 0.8)
+    try:
+        e = anytime_valid.e_process(ex, bound=EBOUND)
+        evalue = {"final": float(e[-1]), "max": float(e.max()), "bound": EBOUND,
+                  "note": "bound 약 1 이라 검정력이 거의 없다. 미달은 우위가 없다는 증거가 아니다"}
+    except ValueError as err:
+        evalue = {"final": None, "max": None, "bound": EBOUND, "error": str(err)}
+    crises = crisis_windows(dates, nets[primary], rf)
+    n_trials = max(1, prior + len(nets))
+    stats = {"dsr_raw": vl.deflated_sharpe(ex, n_trials=n_trials), "dsr_raw_trials": n_trials,
+             "dsr_effective": vl.dsr_effective(ex, matrix), "n_eff": vl.effective_trials(matrix),
+             "dsr_effective_note": f"이번 {len(nets)}개 설정의 상관만 반영(관대)",
+             "pbo": vl.pbo(matrix), "spa_p": vl.hansen_spa(matrix)["p_value"],
+             "net_excess_sharpe_2x_cost": table[primary]["cost_2x"]["excess_sharpe"],
+             "last20pct_excess_sharpe": vl.sharpe(ex[cut:]) * math.sqrt(ANN), "last20pct_from": dates[cut],
+             "last20pct_ann_excess": float(ex[cut:].mean() * ANN), "evalue": evalue}
+    worst = min((c["return"] for c in crises.values()), default=None)
+    gates = {"dsr_raw": stats["dsr_raw"] >= 0.95, "dsr_effective": stats["dsr_effective"] >= 0.95,
+             "pbo": stats["pbo"] <= 0.2, "spa": stats["spa_p"] <= 0.05,
+             "cost_2x": stats["net_excess_sharpe_2x_cost"] > 0, "last20pct": stats["last20pct_excess_sharpe"] > 0,
+             "crisis": worst is not None and worst >= -0.03,
+             "evalue": evalue["final"] is not None and evalue["final"] >= 20}
+    gates = {k: bool(v) for k, v in gates.items()}
+    return stats, gates, crises
+
+
 def funding_carry(record: bool) -> dict:
     data = {p.name.split("_")[1].split(".")[0]: load_symbol(p) for p in sorted(LAKE.glob("funding_*.csv.gz"))}
     if not data:
@@ -254,31 +284,8 @@ def funding_carry(record: bool) -> dict:
         nets[name], nets2[name] = r, r2
         table[name] = {**performance(r, rf), "cost_2x": performance(r2, rf), "by_symbol": stats}
         zero[name] = {**performance(r0, rf), "cost_2x": performance(r02, rf)}
-    matrix = np.column_stack([nets[n] - rf for n in CONFIGS])
     ex = nets[PRIMARY] - rf
-    cut = int(len(ex) * 0.8)
-    try:
-        e = anytime_valid.e_process(ex, bound=EBOUND)
-        evalue = {"final": float(e[-1]), "max": float(e.max()), "bound": EBOUND,
-                  "note": "bound 약 1 이라 검정력이 거의 없다. 미달은 우위가 없다는 증거가 아니다"}
-    except ValueError as err:
-        evalue = {"final": None, "max": None, "bound": EBOUND, "error": str(err)}
-    crises = crisis_windows(dates, nets[PRIMARY], rf)
-    n_trials = max(1, prior + len(CONFIGS))
-    stats = {"dsr_raw": vl.deflated_sharpe(ex, n_trials=n_trials), "dsr_raw_trials": n_trials,
-             "dsr_effective": vl.dsr_effective(ex, matrix), "n_eff": vl.effective_trials(matrix),
-             "dsr_effective_note": "이번 6개 설정의 상관만 반영(관대)",
-             "pbo": vl.pbo(matrix), "spa_p": vl.hansen_spa(matrix)["p_value"],
-             "net_excess_sharpe_2x_cost": table[PRIMARY]["cost_2x"]["excess_sharpe"],
-             "last20pct_excess_sharpe": vl.sharpe(ex[cut:]) * math.sqrt(ANN), "last20pct_from": dates[cut],
-             "last20pct_ann_excess": float(ex[cut:].mean() * ANN), "evalue": evalue}
-    worst = min((c["return"] for c in crises.values()), default=None)
-    gates = {"dsr_raw": stats["dsr_raw"] >= 0.95, "dsr_effective": stats["dsr_effective"] >= 0.95,
-             "pbo": stats["pbo"] <= 0.2, "spa": stats["spa_p"] <= 0.05,
-             "cost_2x": stats["net_excess_sharpe_2x_cost"] > 0, "last20pct": stats["last20pct_excess_sharpe"] > 0,
-             "crisis": worst is not None and worst >= -0.03,
-             "evalue": evalue["final"] is not None and evalue["final"] >= 20}
-    gates = {k: bool(v) for k, v in gates.items()}
+    stats, gates, crises = gate_stats(nets, table, rf, dates, PRIMARY, prior)
     v = verdict(gates)
     if record:
         for name in CONFIGS:

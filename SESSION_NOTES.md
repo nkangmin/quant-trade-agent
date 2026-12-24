@@ -254,3 +254,7 @@ OPEN_RISKS/NEXT:
 - 12-25 V17: MLOFI 실호가(BTCUSDT 4일) 진단 REJECTED(지연 1초 상위 10% 0.22bp < maker 왕복 4bp). 수집은 fetch_market_data.py --lob-sample. 전체 1974 통과+1 xfail(이후 테스트 1개 추가, 대상만 실행), 성적 91.5.
 
 - 12-25 V17: lob_real_eval 판정 분기 시험 추가(제품 코드 변경 없음). 새 알파 시험 없음, S2 통과 후보 없음. 전체 1977 통과+1 xfail, publish --check 통과, 채점 91.5.
+
+- 12-25 01:05 KST 검증 전용: pytest 1977 통과(+1 xfail), publish --check 통과, 채점 91.5(S2만 미달). 새 시험·코드 변경 없음. 전진검증 2일차는 07:05 KST 이후.
+
+- 12-25 V17: H0038 분기선물 베이시스 캐리(Binance 2021~2026-11) REJECTED, 초과샤프 0.48(2배비용 0.23). gate_stats 공용화. 1982+1xfail, publish --check PASS, 점수 91.5. 새 컨텍스트 리뷰 1회.
