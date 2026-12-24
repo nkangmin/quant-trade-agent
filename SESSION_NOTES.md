@@ -1,3 +1,6 @@
+STATUS: DONE_WITH_CONCERNS (2026-12-25). V17: H0040 거래소 간 펀딩 스프레드 REJECTED(주 설정 초과샤프 -1.05, 6개 설정 모두 음수). 테스트 전체 2002+1 통과. 점수 91.5 유지, S2 관문 통과 없음. 재튜닝 금지.
+NEXT: forward_tracker 2일차(07:05 KST 이후). 남은 market_data/lake/xvenue/ 옛 캐시는 지워도 됨.
+
 STATUS: DONE_WITH_CONCERNS (2026-12-19). 토스식 홈, 에이전트 평가 254회, 01~04·10·12 Gemini 실행 경로(리뷰 5건 수정). 테스트 914 통과. 미커밋.
 NEXT: 주인님이 .claude/settings.json 허용 목록에 gemini_role.py 실행 항목 추가. 실제 /round 종단 미검증.
 
