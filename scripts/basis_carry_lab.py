@@ -84,11 +84,14 @@ def simulate(data: dict, rf: dict, hurdle: float, min_dte: int, cost_mult: float
     mmr = sa.MMR["major"]
     dates = sorted(data)
     ret = np.zeros(len(dates))
+    held = np.zeros(len(dates), dtype=bool)   # 그날 마감에 포지션 보유 여부
     equity, q, margin, expiry, mark, signal = 1.0, 0.0, 0.0, None, None, None
     entries = liquidations = held_days = 0
     for t, d in enumerate(dates):
         start = equity
         row = data[d]
+        if t and (date.fromisoformat(d) - date.fromisoformat(dates[t - 1])).days != 1:
+            signal = None   # 결측 구간 전의 신호는 버린다
         if q > 0:
             held_days += 1
             if expiry in row:
@@ -106,6 +109,8 @@ def simulate(data: dict, rf: dict, hurdle: float, min_dte: int, cost_mult: float
                         target = equity * leverage / (leverage + 1) / s
                         equity -= abs(target - q) * (s * cs + f * cp)
                         q, margin = target, equity - target * s
+            elif d >= expiry:   # 청산일 자료가 빠진 채 만기가 지나면 마지막 관측가로 청산
+                equity, q = equity - q * (mark[0] * cs + mark[1] * cp), 0.0
         else:
             if signal in row:
                 s, f, _ = row[signal]
@@ -124,10 +129,10 @@ def simulate(data: dict, rf: dict, hurdle: float, min_dte: int, cost_mult: float
                     if (f / s - 1) * 365 / dte - rf.get(d, 0.0) * sa.ANN > hurdle:
                         signal = e
                     break
-        ret[t] = equity / start - 1.0
+        ret[t], held[t] = equity / start - 1.0, q > 0
     if q > 0:   # 표본 끝에 열린 포지션도 청산 비용을 낸다
         ret[-1] -= q * (mark[0] * cs + mark[1] * cp) / start
-    return {"dates": dates, "ret": ret, "entries": entries, "liquidations": liquidations,
+    return {"dates": dates, "ret": ret, "held": held, "entries": entries, "liquidations": liquidations,
             "days_held_share": round(held_days / len(dates), 3)}
 
 
@@ -137,7 +142,14 @@ def portfolio(data: dict, rf: dict, cfg: dict, **kw) -> tuple[list[str], np.ndar
     curves = []
     for r in sims.values():
         day = dict(zip(r["dates"], r["ret"]))
-        curves.append(np.cumprod([1 + day.get(d, rf.get(d, 0.0)) for d in dates]))
+        holding, filled = False, []
+        hold = dict(zip(r["dates"], r["held"]))
+        for d in dates:
+            # 보유 중 결측일은 다음 관측일 손익에 포함되므로 무위험 이자를 따로 주지 않는다
+            waiting = holding and d < r["dates"][-1]   # 자료가 끝난 뒤는 이미 청산된 현금이다
+            filled.append(1 + day.get(d, 0.0 if waiting else rf.get(d, 0.0)))
+            holding = hold.get(d, holding)
+        curves.append(np.cumprod(filled))
     eq = np.mean(curves, axis=0)
     ret = eq / np.concatenate([[1.0], eq[:-1]]) - 1.0
     return dates, ret, {s: {k: r[k] for k in ("entries", "liquidations", "days_held_share")} for s, r in sims.items()}
