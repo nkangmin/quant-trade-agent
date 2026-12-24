@@ -276,3 +276,10 @@ OPEN_RISKS/NEXT:
 - 대시보드 전 탭 1440/390 점검, 보라 로고색 1건 수정.
 
 - 12-25 04:35 H0041(CEF1) CEF NAV discount reversion REJECTED: primary Z252 active Sharpe 0.31 / 2x cost -0.23; pre-declared non-primary LEVEL 0.81 / 0.58 (survivorship-biased universe, not a pass); do not retune or swap primary. pytest 2006 passed, publish --check PASS, opus review: no result-changing defect.
+
+- 12-25 04:47 검증 전용: pytest 2006 통과(1 xfail), publish --check 통과, 무결성 이상 없음, 채점 91.5(--fast 89.0 은 pytest 생략분 2.5). S2 통과 후보 없음, 새 시행·코드 변경 없음. 전진검증 2일차는 07:05 KST 이후.
+
+- 12-25 04:52 V17 검증만: 2006 통과+1 xfail, publish --check 통과, 전체 점수 91.5(외부 89.0 은 --fast). 새 시행·코드 변경 없음. S2 미달.
+
+## 2026-12-25 V17 05시
+- H0045 COT 헤징압력 REJECTED(순 0.46, 2x 0.36, dsr_raw 0.147, MDD -45.3
